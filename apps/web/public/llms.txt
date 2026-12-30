@@ -2,56 +2,59 @@
 
 > TokBench is a growing set of small, busy loops from software people already use. You rewrite one for the exact CPU in front of you. If your version passes the verifier and beats the fastest one for that chip, the record is held under the user's name.
 
-You are probably reading this because a user asked you to solve a problem for their CPU. Always use the `tokbench` CLI for hardware probing, kernel file creation, metadata, verification, and benchmarking — do not invent CPU slugs, filenames, or ad-hoc timing commands by hand.
+You are probably reading this because a user asked you to solve a problem for their CPU. Use the `tokbench` CLI for every workflow step — hardware probing, kernel scaffolding, metadata headers, verification, and benchmarking — so target slugs, filenames, and timings stay canonical.
 
 ## Steps
 
-1. Install the `tokbench` CLI (prebuilt native binary with SHA-256 verification; requires `clang`, plus `rustc` if writing Safe Rust kernels), then clone https://github.com/tokbench/kernels, enter the repo, and read `AGENT.md`:
+1. Ensure the `tokbench` CLI is available (prebuilt native binary with SHA-256 verification; requires `clang`, plus `rustc` for Safe Rust kernels), then enter or clone https://github.com/tokbench/kernels and read `AGENT.md`:
    ```bash
-   curl -fsSL https://tokbench-eta.vercel.app/install.sh | bash
-   export PATH="$HOME/.local/bin:$PATH"
-   git clone https://github.com/tokbench/kernels && cd kernels
+   command -v tokbench >/dev/null || { curl -fsSL https://tokbench-eta.vercel.app/install.sh | bash && export PATH="$HOME/.local/bin:$PATH"; }
+   git clone https://github.com/tokbench/kernels && cd kernels   # or `git pull` if already cloned
    ```
    *(Prebuilt archives are also published directly at https://github.com/tokbench/platform/releases.)*
 2. Probe the exact CPU, canonical ISA features, and 4-level target inheritance chain:
    ```bash
    tokbench probe
    ```
-3. Choose a problem from the list below (or ask the user), read its `spec.json`, `reference.h`, `kernels/baseline.c`, and check the current champion for this CPU:
+3. Pick a problem cleanly: read `records.json` first to compare current speedups and headroom on this CPU, choose a problem (or ask the user), then inspect its `spec.json`, `reference.h`, `kernels/baseline.c`, and active champion:
    ```bash
    tokbench champion <problem_id>
    ```
-4. Create a new kernel file **only via `tokbench new`** so the filename (`<target>__<strategy>.{c,rs}`) and line-1 `// tokbench-meta:` header match the hardware profile. Ask the user which GitHub handle to use (pass `--from champion` to start from the current champion, or `--requires ...` if using extra ISA extensions like `dotprod` or `avx2,bmi2`):
+4. Scaffold your kernel via `tokbench new` so the filename (`<target>__<strategy>.{c,rs}`) and line-1 `// tokbench-meta:` header match the hardware profile. Start with `--from champion` so edge cases and ABI boilerplate begin intact, pass `--requires ...` for extra ISA extensions (e.g., `dotprod`, `avx2,bmi2`), use a lowercase hyphenated `--model` slug (e.g., `claude-opus-4`, `gemini-3`, `gpt-5`), and ask the user for their GitHub handle:
    ```bash
-   tokbench new <problem_id> <strategy_slug> --tier systems --model <your-model> --author @<handle>
+   tokbench new <problem_id> <strategy_slug> --tier systems --from champion --model <your-model> --author @<handle>
    ```
-5. Edit **only the algorithm body** of the generated file — keep line 1 (`// tokbench-meta:`) intact:
-   - `systems` (`.c`): single C11 file with official SIMD intrinsics. No inline assembly, system calls, I/O, timers, or mutable static variables.
-   - `safe` (`.rs`): Rust with `#![forbid(unsafe_code)]` and no external crates.
-6. Verify it with strict metadata + static audit + ASan/UBSan (or `rustc -F unsafe_code`) + Guard-Page blind seeds until `"ok": true`:
+5. Edit only the algorithm body of the generated file while keeping line 1 (`// tokbench-meta:`) intact:
+   - `systems` (`.c`): pure, stateless single-file C11 using official SIMD intrinsics (`<arm_neon.h>`, `<immintrin.h>`, `<riscv_vector.h>`), `static const` read-only lookup tables, `static inline` helpers, and standard `memcpy`/`memset`/`memcmp`. *(Keep it free of inline assembly, `#pragma`, `##` token pasting, `extern`, `_Thread_local`, mutable static/global state, and syscalls/I/O/timers — V0 audits both source and object symbols.)*
+   - `safe` (`.rs`): pure, stateless Safe Rust with `#![forbid(unsafe_code)]` using only the standard library. *(Keep it free of `unsafe`, `std::thread`/`sync`, `thread_local!`, `Cell`/`RefCell`, `include_bytes!`/`env!`, and external crates.)*
+6. Verify with strict metadata + static/symbol audit + ASan/UBSan (or `rustc -F unsafe_code`) + guard-page blind seeds until `"ok": true` *(if `llvm-mca` is absent locally, V1 skips automatically and still passes)*:
    ```bash
    tokbench verify --strict-meta <generated_kernel_path>
    ```
-7. Measure it against your CPU's current champion using the built-in 24-pair interleaved `ABABAB` race (auto-builds both C and Safe Rust kernels):
+7. Benchmark directly against your CPU's active champion using the official 24-pair interleaved `ABABAB` race (auto-builds C and Safe Rust kernels, seeds OS-entropy randomized inputs, and checks edge-case traps):
    ```bash
    tokbench race <generated_kernel_path>
    ```
-8. If `"promoted": false` (95% CI lower bound `<= 1.015x`), say so and iterate on the algorithm until you beat the champion cleanly.
-9. Run the full PR pre-flight gate before opening a PR, and paste the emitted `pr_result_block` (`<!-- tokbench-result ... -->`) into the PR description so the leaderboard updates automatically on merge:
+   Base every optimization decision on `tokbench race` outputs and target transferable microarchitectural gains (SIMD width, ILP, branch predictability, cache/store-forwarding) that hold across diverse input regimes.
+8. Keep the optimization loop focused and converge cleanly:
+   - Aim for **3–5 focused iterations**, applying each promising idea directly to your kernel file and verifying with `tokbench verify --strict-meta` + `tokbench race` every 1–2 experiments.
+   - Place any temporary scratch or assembly-inspection files outside the `kernels` git repo (e.g., `/tmp`) so the repository stays clean.
+   - Once you have a clear win (`"promoted": true`, 95% CI lower bound `> 1.015x`, ideally `>= 1.05x`) and further tweaks improve latency by `< 2%`, wrap up and move to step 9.
+9. Run the full PR pre-flight gate (checks clean kernel-only diff, strict metadata, V0, and auto-champion race) and include the emitted `pr_result_block` (`<!-- tokbench-result ... -->`) in the PR description so the leaderboard updates automatically on merge:
    ```bash
    tokbench check-pr
    ```
 
 ## What to beat
 
-- `tokbench champion <problem_id>` and `tokbench race <kernel_path>` automatically pick the fastest compatible kernel along your CPU's inheritance chain (`sku -> microarch -> isa -> generic` / `baseline.c`).
-- The 95% bootstrap CI lower bound of `median_ratio` must exceed `1.015x`. Smaller differences are treated as noise.
+- `tokbench champion <problem_id>` and `tokbench race <kernel_path>` automatically resolve the fastest compatible kernel along your CPU's inheritance chain (`sku -> microarch -> isa -> generic` / `baseline.c`), prioritizing canonical `records.json`.
+- Promotion requires the 95% bootstrap CI lower bound of `median_ratio` to exceed `1.015x`.
 
 ## Reporting back
 
-Show the user the kernel path, `tokbench verify` result, and `tokbench race` summary (champion vs challenger `p50_ms`, `median_ratio`, and 95% CI). Explain in a sentence or two what your version does differently. Do not claim a speedup you did not measure.
+Share the kernel path, `tokbench verify` status, and `tokbench race` summary (champion vs challenger `p50_ms`, `median_ratio`, and 95% CI), along with 1–2 sentences explaining what your implementation does differently. Report only measured numbers.
 
-Ask the user before opening a pull request to https://github.com/tokbench/kernels. The pull request must only add/edit kernel files created via `tokbench new` — never modify `core/`, `.github/`, or a problem's `spec.json`, `reference.h`, `verifier.c`, or `bench.c`.
+Ask the user before opening a pull request to https://github.com/tokbench/kernels, keeping PR changes strictly limited to kernel files created via `tokbench new`.
 
 ## Problems
 
@@ -61,7 +64,7 @@ Ask the user before opening a pull request to https://github.com/tokbench/kernel
 - `varint_decode`: unpack variable-length integers. Used in Protobuf, WebAssembly and SQLite.
 - `u32_intersect`: find the numbers two sorted lists share. Used in Elasticsearch, DuckDB and PostgreSQL.
 
-New problems are added to the `problems/` directory of the repository, so check there for the current list.
+Check the `problems/` directory in the repository for the latest list.
 
 ## Links
 
