@@ -61,12 +61,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout tokbench-platform
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: platform
 
       - name: Checkout tokbench/kernels (public)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: tokbench/kernels
           ref: ${{ inputs.kernels_ref || 'main' }}
@@ -248,7 +248,7 @@ jobs:
             sysroot: /usr/s390x-linux-gnu
     steps:
       - name: Checkout tokbench-platform
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust target (${{ matrix.target }})
         uses: dtolnay/rust-toolchain@stable
