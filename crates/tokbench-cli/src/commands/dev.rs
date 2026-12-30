@@ -9,9 +9,11 @@ use crate::kernel::meta::{
 };
 use crate::kernel::repo::KernelsRepo;
 use crate::kernel::templates::safe_rust_starter;
+use crate::toolchain::ablation::{self, AblationVerifyOutput};
 use crate::toolchain::racer::{RaceOutput, resolve_champion, run_race_raw};
 use crate::toolchain::verifier::{VerifyOutput, verify_kernel};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -329,24 +331,13 @@ pub fn run_race(
     )?;
     let chall_label = repo.relative_slash(&resolved_challenger);
 
-    Ok(RaceOutput {
+    Ok(RaceOutput::from_raw(
         problem,
-        cpu_model: hw.cpu_model.clone(),
-        sku_id: hw.sku_id.clone(),
-        champion: champion_label,
-        challenger: chall_label,
-        pairs: raw.pairs,
-        champion_p50_ms: ((raw.p50_a_ns / 1e6) * 1000.0).round() / 1000.0,
-        challenger_p50_ms: ((raw.p50_b_ns / 1e6) * 1000.0).round() / 1000.0,
-        champion_peak_ms: ((raw.peak_a_ns / 1e6) * 1000.0).round() / 1000.0,
-        challenger_peak_ms: ((raw.peak_b_ns / 1e6) * 1000.0).round() / 1000.0,
-        median_ratio: raw.median_ratio,
-        ci95_low: raw.ci95_low,
-        ci95_high: raw.ci95_high,
-        wins_challenger: raw.wins_b,
-        promotion_threshold: raw.promotion_threshold,
-        promoted: raw.promoted_v2_ok,
-    })
+        hw,
+        champion_label,
+        chall_label,
+        raw,
+    ))
 }
 
 /* ---- 5. `tokbench check-pr` ---- */
@@ -390,6 +381,8 @@ pub struct CheckPrOutput {
     pub ok: bool,
     pub path_guard_errors: Vec<String>,
     pub kernels: Vec<PrKernelCheck>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ablations: Vec<AblationVerifyOutput>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pr_result_block: Option<String>,
 }
@@ -452,21 +445,31 @@ pub fn run_check_pr(
 
     let mut path_guard_errors = Vec::new();
     let mut kernel_paths = Vec::new();
+    let mut ablation_groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     for rel in changed {
         let full = repo.root().join(&rel);
         match repo.infer_problem_and_tier(&full) {
             Ok((_, KernelTier::Systems)) | Ok((_, KernelTier::Safe)) => {
                 kernel_paths.push((rel, full));
             }
-            _ => {
-                path_guard_errors.push(format!(
-                    "Disallowed PR path `{rel}` (untrusted PRs may only add/edit `problems/<id>/kernels/{{systems,safe}}/<name>.{{c,rs}}`)"
-                ));
-            }
+            _ => match repo.infer_ablation_variant(&full) {
+                Ok((problem, abl, fname)) => {
+                    ablation_groups
+                        .entry((problem, abl))
+                        .or_default()
+                        .push(fname);
+                }
+                Err(_) => {
+                    path_guard_errors.push(format!(
+                        "Disallowed PR path `{rel}` (untrusted PRs may only add/edit `problems/<id>/kernels/{{systems,safe}}/<name>.{{c,rs}}` or `problems/<id>/ablations/<topic>/variants/<name>.c`)"
+                    ));
+                }
+            },
         }
     }
 
     let mut checks = Vec::new();
+    let mut ablations = Vec::new();
     let mut all_ok = path_guard_errors.is_empty();
     for (rel, full) in kernel_paths {
         let v = verify_kernel(repo, hw, &full, true, false, timeout_secs)?;
@@ -487,6 +490,23 @@ pub fn run_check_pr(
         });
     }
 
+    for ((problem, abl), files) in ablation_groups {
+        let only_csv = files.join(",");
+        let av = ablation::run_verify(
+            repo,
+            hw,
+            &problem,
+            &abl,
+            Some(&only_csv),
+            false,
+            timeout_secs,
+        )?;
+        if !av.ok {
+            all_ok = false;
+        }
+        ablations.push(av);
+    }
+
     let pr_result_block = if all_ok && !skip_race {
         format_pr_result_block(hw, &checks)
     } else {
@@ -497,6 +517,7 @@ pub fn run_check_pr(
         ok: all_ok,
         path_guard_errors,
         kernels: checks,
+        ablations,
         pr_result_block,
     })
 }
@@ -609,12 +630,18 @@ mod tests {
                 challenger_p50_ms: 0.16,
                 champion_peak_ms: 4.95,
                 challenger_peak_ms: 0.15,
+                throughput_unit: None,
+                champion_p50_throughput: None,
+                challenger_p50_throughput: None,
+                champion_peak_throughput: None,
+                challenger_peak_throughput: None,
                 median_ratio: 31.19,
                 ci95_low: 30.8,
                 ci95_high: 31.5,
                 wins_challenger: 24,
                 promotion_threshold: 1.02,
                 promoted: true,
+                regimes: Vec::new(),
             }),
         }];
 

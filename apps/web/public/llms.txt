@@ -6,7 +6,7 @@ You are probably reading this because a user asked you to solve a problem for th
 
 ## Steps
 
-1. **Always update `tokbench` first — even if it is already installed on `PATH`** (do not skip after `which tokbench` or `--version`; older binaries miss subcommands like `ablation` and emit stale metadata headers). If any command fails with `unrecognized subcommand` or an unknown flag, run `tokbench update` immediately instead of working around it. Then enter or clone https://github.com/tokbench/kernels and read `AGENT.md`:
+1. **Always run `tokbench update` first — even if `tokbench` is already on `PATH`** (keeps subcommands like `ablation` and metadata headers current; run `tokbench update` right away if any subcommand or flag is unrecognized). Then enter or clone https://github.com/tokbench/kernels and read `AGENT.md`:
    ```bash
    tokbench update || { curl -fsSL https://tokbench.app/install.sh | bash && export PATH="$HOME/.local/bin:$PATH"; }
    git clone https://github.com/tokbench/kernels && cd kernels   # or `git pull` if already cloned
@@ -32,7 +32,7 @@ You are probably reading this because a user asked you to solve a problem for th
    ```bash
    tokbench verify --strict-meta <generated_kernel_path>
    ```
-7. Benchmark directly against your CPU's active champion using the official 24-pair interleaved `ABABAB` race (auto-builds C and Safe Rust kernels, seeds OS-entropy randomized inputs, and checks edge-case traps):
+7. Benchmark directly against your CPU's active champion using the official 24-pair interleaved `ABABAB` race (auto-builds C and Safe Rust kernels, seeds OS-entropy randomized inputs, checks edge-case traps, and reports composite throughput plus per-regime `regimes` breakdowns with `challenger_share_pct` where applicable):
    ```bash
    tokbench race <generated_kernel_path>
    ```
@@ -53,12 +53,12 @@ You are probably reading this because a user asked you to solve a problem for th
 
 ## Research Ablations (`tokbench ablation`)
 
-An **ablation** (`problems/<id>/ablations/<topic>/`) is a **non-gating, bit-exact controlled experiment** that preserves competing sub-problem strategies (both winners and rejected dead ends) alongside per-CPU measurements (`spec.json`) and bottleneck notes (`README.md`).
+An **ablation** (`problems/<id>/ablations/<topic>/`) is a **non-gating, bit-exact controlled experiment** that preserves competing sub-problem strategies (both winners and rejected dead ends) alongside per-CPU measurements, structured `variant_notes`/`guidance` (`spec.json`), and `README.md`.
 
-- Check `tokbench ablation list <problem_id>` and `tokbench ablation show <problem_id> <ablation_id>` before inventing a new strategy so you skip ideas already falsified on your CPU and see which hardware wall bounded prior attempts.
-- On a different CPU (e.g., Apple M4, AMD Zen 5, Intel Arrow Lake, AWS Graviton4), run `tokbench ablation run <problem_id> <ablation_id>` to see in seconds whether previously rejected paradigms flip and win on your silicon.
-- You can also prototype an isolated candidate via `tokbench ablation new` + `tokbench ablation verify` + `tokbench ablation run` (all variants follow the same V0 pure-C11 contract).
-- **Important**: Ablations are diagnostic only — isolated wins do **not** linearly compose into full-kernel speed (register spills, inlining, and dispatch overhead still matter), so `tokbench race` is always the final ground truth. Keep leaderboard PRs strictly limited to `problems/<id>/kernels/{systems,safe}/` (do not include local ablation changes in a kernel PR).
+- Check `tokbench ablation list <problem_id>` and `tokbench ablation show <problem_id> <ablation_id>` (returns `spec`, `variant_notes`, `guidance`, and `readme` in one call) before inventing a new strategy so you skip ideas already falsified on your CPU and see which hardware wall bounded prior attempts.
+- On a different CPU (e.g., Apple M4, AMD Zen 5, Intel Arrow Lake, AWS Graviton4), run `tokbench ablation run <problem_id> <ablation_id>` to see in seconds whether previously rejected paradigms flip and win on your silicon (`--record` updates `spec.json` on full runs and cannot be combined with `--only`).
+- Prototype and contribute new pure-C11 candidates via `tokbench ablation new` + `tokbench ablation verify` + `tokbench ablation run` (all `variants/*.c` follow the V0 pure-C11 + bidirectional guard-page contract and are accepted by `tokbench check-pr` / `pr-verify.yml`). Creating a brand-new ablation directory (`tokbench ablation init <problem> <topic>`) adds `harness.c`/`spec.json` and requires maintainer review.
+- **Important**: Ablations are diagnostic only — full-kernel performance depends on non-linear interactions (register pressure, inlining, and dispatch overhead), so `tokbench race` is always the final ground truth. Keep untrusted PRs limited to `problems/<id>/kernels/{systems,safe}/*.{c,rs}` and/or `problems/<id>/ablations/<topic>/variants/*.c` (do not include `harness.c`, `ablation_common.h`, or `--record` edits to `spec.json` in an untrusted PR).
 
 ## Reporting back
 

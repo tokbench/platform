@@ -1,3 +1,4 @@
+use super::ablation_templates::build_scaffold;
 use super::verifier::audit_c_object_symbols_with_includes;
 use super::{
     DEFAULT_RACE_TIMEOUT_SECS, DEFAULT_VERIFY_SAN_TIMEOUT_SECS, TempWorkDir, TimedRunResult,
@@ -56,9 +57,27 @@ pub struct AblationShowOutput {
     pub ablation: String,
     pub path: String,
     pub readme_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readme: Option<String>,
     pub spec: Value,
     pub variants: Vec<AblationVariantMeta>,
     pub host_sku_recorded: bool,
+}
+
+pub struct InitAblationRequest<'a> {
+    pub problem: &'a str,
+    pub ablation: &'a str,
+    pub question: Option<&'a str>,
+    pub force: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AblationInitOutput {
+    pub created_dir: String,
+    pub problem: String,
+    pub ablation: String,
+    pub files: Vec<String>,
+    pub next_steps: Vec<String>,
 }
 
 pub struct NewAblationVariantRequest<'a> {
@@ -426,6 +445,20 @@ pub fn run_show(
     let host_sku_recorded = recorded_skus.iter().any(|s| s == &hw.sku_id);
     let readme = dir.join("README.md");
     let readme_path = readme.is_file().then(|| repo.relative_slash(&readme));
+    let readme_body = readme.is_file().then(|| {
+        const MAX_README_BYTES: usize = 16_384;
+        fs::read_to_string(&readme).ok().map(|text| {
+            if text.len() <= MAX_README_BYTES {
+                text
+            } else {
+                let mut end = MAX_README_BYTES;
+                while end > 0 && !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                format!("{}\n\n... (truncated; read full `{}`)", &text[..end], readme.display())
+            }
+        })
+    }).flatten();
 
     Ok(AblationShowOutput {
         host_arch: hw.arch.clone(),
@@ -434,9 +467,128 @@ pub fn run_show(
         ablation: ablation.to_string(),
         path: repo.relative_slash(&dir),
         readme_path,
+        readme: readme_body,
         spec,
         variants,
         host_sku_recorded,
+    })
+}
+
+/* ---- 2b. `tokbench ablation init` ---- */
+
+pub fn run_init(repo: &KernelsRepo, req: InitAblationRequest<'_>) -> CliResult<AblationInitOutput> {
+    if !is_valid_slug(req.ablation) {
+        return Err(CliError::new(format!(
+            "invalid ablation slug `{}` (expected lowercase alphanumeric + underscores, e.g. `skewed_search`)",
+            req.ablation
+        )));
+    }
+    repo.problem_dir(req.problem)?;
+    let scaffold = build_scaffold(req.problem, req.ablation)?;
+    let dir = repo.ablations_dir(req.problem)?.join(req.ablation);
+    let vdir = dir.join("variants");
+
+    let spec_path = dir.join("spec.json");
+    let readme_path = dir.join("README.md");
+    let harness_path = dir.join("harness.c");
+    let scalar_path = vdir.join("generic__scalar.c");
+
+    if !req.force && (spec_path.exists() || harness_path.exists() || scalar_path.exists()) {
+        return Err(CliError::new(format!(
+            "ablation `{}/{}` already exists at `{}` (pass `--force` to overwrite)",
+            req.problem,
+            req.ablation,
+            repo.relative_slash(&dir)
+        )));
+    }
+
+    fs::create_dir_all(&vdir)
+        .map_err(|e| CliError::new(format!("mkdir {}: {e}", vdir.display())))?;
+
+    let question = req
+        .question
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(scaffold.default_question);
+
+    let spec_val = serde_json::json!({
+        "ablation_id": req.ablation,
+        "problem": req.problem,
+        "version": "1.0",
+        "gating": false,
+        "abi_function": scaffold.abi_function,
+        "abi_signature": scaffold.abi_signature,
+        "question": question,
+        "regimes": scaffold.regimes_json,
+        "variant_notes": {
+            "scalar": {
+                "status": "baseline",
+                "takeaway": "Portable C11 scalar reference baseline"
+            }
+        },
+        "guidance": [],
+        "recorded_runs": []
+    });
+    let spec_str = serde_json::to_string_pretty(&spec_val)
+        .map_err(|e| CliError::new(format!("serialize spec.json: {e}")))?;
+
+    let readme_str = format!(
+        "# Ablation: `{} / {}`\n\n\
+         > **Non-gating research ablation.** Results here measure isolated paradigms for guidance across CPUs and follow-up agents. They do **not** guarantee linear composition into a full kernel; canonical leaderboard promotion always uses `tokbench race`.\n\n\
+         ## Controlled Question\n\n\
+         {question}\n\n\
+         ## Run on Your CPU\n\n\
+         ```bash\n\
+         tokbench ablation show {} {}\n\
+         tokbench ablation verify {} {} --skip-incompatible-arch\n\
+         tokbench ablation run {} {} --record\n\
+         tokbench ablation new {} {} my_variant --from scalar --hypothesis \"...\"\n\
+         ```\n\n\
+         ## Notes & Bottleneck Guidance\n\n\
+         - Multi-SKU measured runs are stored canonically in `spec.json` (`recorded_runs`).\n\
+         - Record why rejected variants lost in `spec.json` (`variant_notes` / `guidance`) and summarize key takeaways here.\n",
+        req.problem, req.ablation,
+        req.problem, req.ablation,
+        req.problem, req.ablation,
+        req.problem, req.ablation,
+        req.problem, req.ablation,
+    );
+
+    fs::write(&spec_path, format!("{spec_str}\n"))
+        .map_err(|e| CliError::new(format!("write {}: {e}", spec_path.display())))?;
+    fs::write(&readme_path, &readme_str)
+        .map_err(|e| CliError::new(format!("write {}: {e}", readme_path.display())))?;
+    fs::write(&harness_path, &scaffold.harness_c)
+        .map_err(|e| CliError::new(format!("write {}: {e}", harness_path.display())))?;
+    fs::write(&scalar_path, &scaffold.scalar_c)
+        .map_err(|e| CliError::new(format!("write {}: {e}", scalar_path.display())))?;
+
+    let files = vec![
+        repo.relative_slash(&spec_path),
+        repo.relative_slash(&readme_path),
+        repo.relative_slash(&harness_path),
+        repo.relative_slash(&scalar_path),
+    ];
+    let next_steps = vec![
+        format!(
+            "Customize controlled regimes/corners in `{}` and `{}` if needed",
+            repo.relative_slash(&harness_path),
+            repo.relative_slash(&spec_path)
+        ),
+        format!("tokbench ablation verify {} {}", req.problem, req.ablation),
+        format!(
+            "tokbench ablation new {} {} <variant_slug> --from scalar --hypothesis \"...\"",
+            req.problem, req.ablation
+        ),
+        format!("tokbench ablation run {} {} --record", req.problem, req.ablation),
+    ];
+
+    Ok(AblationInitOutput {
+        created_dir: repo.relative_slash(&dir),
+        problem: req.problem.to_string(),
+        ablation: req.ablation.to_string(),
+        files,
+        next_steps,
     })
 }
 
@@ -923,10 +1075,20 @@ fn upsert_recorded_run(ablation_dir: &Path, hw: &HardwareProfile, raw_result: &V
             };
             let mut items = Vec::new();
             if let Some(arr) = r.get("results").and_then(|v| v.as_array()) {
+                let anchored_to_scalar = arr
+                    .first()
+                    .and_then(|v| v.get("variant"))
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|name| name == "scalar" || name == "baseline");
+                let ratio_key = if anchored_to_scalar {
+                    "ratio_vs_scalar"
+                } else {
+                    "ratio_vs_first"
+                };
                 for row in arr {
                     let mut m = row.as_object().cloned().unwrap_or_default();
                     if let Some(ratio) = m.remove("ratio_vs_first") {
-                        m.insert("ratio_vs_scalar".into(), ratio);
+                        m.insert(ratio_key.into(), ratio);
                     }
                     items.push(Value::Object(m));
                 }
@@ -978,6 +1140,11 @@ pub fn run_ablation(
     record: bool,
     timeout_secs: Option<u64>,
 ) -> CliResult<AblationRunOutput> {
+    if record && only_opt.is_some() {
+        return Err(CliError::new(
+            "cannot combine `--record` with `--only`: run all host-compatible variants so ratios stay anchored to the baseline and existing SKU entries in `spec.json` are not truncated",
+        ));
+    }
     let dir = repo.ablation_dir(problem, ablation)?;
     let only = parse_only_filter(only_opt);
     let all_vars = discover_variants(&dir, hw)?;
@@ -1213,5 +1380,76 @@ mod tests {
         let m = parse_variant_meta(Path::new("generic__bad.c"), bad, &hw);
         let (errs, _, _) = static_and_meta_audit(Path::new("generic__bad.c"), bad, &m, &hw);
         assert!(errs.len() >= 2, "expected static audit failures, got {errs:?}");
+    }
+
+    #[test]
+    fn record_rejects_only_subset_and_init_scaffolds_cleanly() {
+        let tmp = TempWorkDir::new("tb_abl_init_unit").unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("core")).unwrap();
+        fs::write(root.join("core/tokbench_abi.h"), "// abi\n").unwrap();
+        for p in [
+            "u32_intersect",
+            "utf8_validate",
+            "varint_decode",
+            "q4_gemv",
+            "lz4_block_decode",
+        ] {
+            let pdir = root.join("problems").join(p);
+            fs::create_dir_all(&pdir).unwrap();
+            fs::write(pdir.join("spec.json"), "{}\n").unwrap();
+        }
+
+        let repo = KernelsRepo::discover(Some(root)).unwrap();
+        let hw = mock_hw("arm64", &["neon"]);
+
+        for p in [
+            "u32_intersect",
+            "utf8_validate",
+            "varint_decode",
+            "q4_gemv",
+            "lz4_block_decode",
+        ] {
+            let init = run_init(
+                &repo,
+                InitAblationRequest {
+                    problem: p,
+                    ablation: "pilot_axis",
+                    question: Some("Does axis X matter?"),
+                    force: false,
+                },
+            )
+            .unwrap();
+            assert_eq!(init.files.len(), 4);
+            let shown = run_show(&repo, &hw, p, "pilot_axis").unwrap();
+            assert!(
+                shown.readme.as_deref().unwrap_or("").contains("Does axis X matter?"),
+                "expected readme excerpt in `ablation show` for {p}"
+            );
+            assert_eq!(shown.variants.len(), 1);
+            assert_eq!(shown.variants[0].variant, "scalar");
+
+            // infer_ablation_variant accepts variants/*.c and rejects harness.c / spec.json
+            let vpath = root.join(format!("problems/{p}/ablations/pilot_axis/variants/generic__scalar.c"));
+            let (ip, ia, ifile) = repo.infer_ablation_variant(&vpath).unwrap();
+            assert_eq!((ip.as_str(), ia.as_str(), ifile.as_str()), (p, "pilot_axis", "generic__scalar.c"));
+            let hpath = root.join(format!("problems/{p}/ablations/pilot_axis/harness.c"));
+            assert!(repo.infer_ablation_variant(&hpath).is_err());
+        }
+
+        let err = run_ablation(
+            &repo,
+            &hw,
+            "u32_intersect",
+            "pilot_axis",
+            Some("scalar"),
+            true,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("cannot combine `--record` with `--only`"),
+            "unexpected error: {err}"
+        );
     }
 }

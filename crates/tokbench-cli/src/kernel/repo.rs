@@ -224,6 +224,65 @@ impl KernelsRepo {
         )))
     }
 
+    /// Validates an ablation variant path strictly matching
+    /// `problems/<id>/ablations/<topic>/variants/[a-z0-9_]+.c` inside an existing ablation.
+    /// Rejects `harness.c`, `ablation_common.h`, `spec.json`, `README.md`, etc.
+    pub fn infer_ablation_variant(
+        &self,
+        variant_path: &Path,
+    ) -> CliResult<(String, String, String)> {
+        let abs = Self::normalize_path(variant_path).map_err(|e| {
+            CliError::new(format!(
+                "ablation variant path `{}` not found: {e}",
+                variant_path.display()
+            ))
+        })?;
+        let rel = abs.strip_prefix(&self.root).map_err(|_| {
+            CliError::new(format!(
+                "ablation variant `{}` is outside kernels_dir `{}`",
+                abs.display(),
+                self.root.display()
+            ))
+        })?;
+        let comps: Vec<&str> = rel
+            .components()
+            .map(|c| c.as_os_str().to_str().unwrap_or(""))
+            .collect();
+        if comps.len() == 6
+            && comps[0] == "problems"
+            && comps[2] == "ablations"
+            && comps[4] == "variants"
+        {
+            let problem = comps[1];
+            let ablation = comps[3];
+            let fname = comps[5];
+            let Some(stem) = fname.strip_suffix(".c") else {
+                return Err(CliError::new(format!(
+                    "ablation variant `{fname}` must end with `.c`"
+                )));
+            };
+            if stem.is_empty()
+                || !stem
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            {
+                return Err(CliError::new(format!(
+                    "ablation variant `{fname}` must use lowercase alphanumeric + underscores"
+                )));
+            }
+            self.ablation_dir(problem, ablation)?;
+            return Ok((
+                problem.to_string(),
+                ablation.to_string(),
+                fname.to_string(),
+            ));
+        }
+        Err(CliError::new(format!(
+            "path `{}` does not match `problems/<id>/ablations/<topic>/variants/<name>.c`",
+            rel.display()
+        )))
+    }
+
     pub fn list_kernel_files(
         &self,
         problem: &str,

@@ -231,12 +231,30 @@ jobs:
           assert batch["ok"] and batch["failed"] == 0 and batch["passed"] > 0, f"batch verify failed: {batch}"
 
           # 2c. Single-header amalgamation generation + byte-for-byte --check into temp dir
-          import tempfile
+          import shutil, tempfile
           with tempfile.TemporaryDirectory(prefix="tb_amalg_ci_") as adir:
               am_w, _ = run_json(["amalgamate", "--out-dir", adir])
               assert am_w["ok"] and len(am_w["problems"]) == 5, f"amalgamate write failed: {am_w}"
               am_c, _ = run_json(["amalgamate", "--out-dir", adir, "--check"])
               assert am_c["ok"] and not am_c["drifted"], f"amalgamate --check failed: {am_c}"
+
+          # 2d. Research ablations: list -> show -> verify existing pilot -> init + verify + cleanup
+          abl_list, _ = run_json(["ablation", "list"])
+          for abl in abl_list.get("ablations", []):
+              shown, _ = run_json(["ablation", "show", abl["problem"], abl["ablation"]])
+              assert shown.get("spec"), f"ablation show missing spec: {shown}"
+              ver_a, _ = run_json([
+                  "ablation", "verify", "--skip-incompatible-arch", abl["problem"], abl["ablation"],
+              ])
+              assert ver_a["ok"] and ver_a["failed"] == 0 and ver_a["passed"] >= 1, f"ablation verify failed: {ver_a}"
+
+          init_out, _ = run_json([
+              "ablation", "init", "utf8_validate", "ci_init_smoke", "--question", "CI smoke test",
+          ])
+          assert len(init_out["files"]) == 4, f"ablation init failed: {init_out}"
+          init_ver, _ = run_json(["ablation", "verify", "utf8_validate", "ci_init_smoke"])
+          assert init_ver["ok"] and init_ver["passed"] == 1, f"ablation init verify failed: {init_ver}"
+          shutil.rmtree(kernels / "problems/utf8_validate/ablations/ci_init_smoke")
 
           # 3. Full E2E Systems C loop: new -> verify --strict-meta -> race
           new_c, _ = run_json([
@@ -260,7 +278,16 @@ jobs:
           race_rs, _ = run_json(["race", rs_path])
           assert race_rs["pairs"] == 24 and race_rs["challenger_p50_ms"] > 0.0
 
-          # 5. PR gate check (path guard + strict meta + V0 on both new kernels)
+          # 4b. Also scaffold an ablation variant (if pilot exists) to verify check-pr accepts variants/*.c
+          if (kernels / "problems/u32_intersect/ablations/balanced_simd/spec.json").is_file():
+              new_av, _ = run_json([
+                  "ablation", "new", "u32_intersect", "balanced_simd", "ci_var_smoke",
+                  "--arch", "any", "--requires", "none", "--from", "scalar",
+                  "--hypothesis", "CI PR path-guard smoke",
+              ])
+              assert new_av["created"].endswith("variants/generic__ci_var_smoke.c"), f"bad ablation new: {new_av}"
+
+          # 5. PR gate check (path guard + strict meta + V0 on both new kernels and ablation variant)
           pr, _ = run_json(["check-pr", "--skip-race"])
           assert pr["ok"] and not pr["path_guard_errors"], f"check-pr failed: {pr}"
 

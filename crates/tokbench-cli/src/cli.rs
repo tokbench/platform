@@ -203,7 +203,7 @@ enum AblationCommands {
         problem: Option<String>,
     },
 
-    /// Show full ablation spec, recorded per-SKU results, and variant hypotheses
+    /// Show full ablation spec, recorded per-SKU results, variant hypotheses, and README notes
     Show {
         #[arg(long)]
         kernels_dir: Option<PathBuf>,
@@ -211,6 +211,22 @@ enum AblationCommands {
         problem: String,
         /// Ablation ID (e.g. balanced_simd)
         ablation: String,
+    },
+
+    /// Scaffold a new controlled ablation directory (spec.json, README.md, guard-page harness.c, generic__scalar.c)
+    Init {
+        #[arg(long)]
+        kernels_dir: Option<PathBuf>,
+        /// Problem ID (u32_intersect, utf8_validate, varint_decode, q4_gemv, lz4_block_decode)
+        problem: String,
+        /// Short lowercase ablation topic slug (e.g. skewed_search, ascii_fastpath)
+        ablation: String,
+        /// Research question this controlled ablation isolates
+        #[arg(long)]
+        question: Option<String>,
+        /// Overwrite existing ablation files if the directory already exists
+        #[arg(long)]
+        force: bool,
     },
 
     /// Scaffold a new pure-C11 variant under `problems/<problem>/ablations/<ablation>/variants/`
@@ -453,6 +469,25 @@ pub fn dispatch() -> CliResult<()> {
                 let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
                 let hw = probe_hardware();
                 let out = ablation::run_show(&repo, &hw, &problem, &abl)?;
+                print_json(&out)
+            }
+            AblationCommands::Init {
+                kernels_dir,
+                problem,
+                ablation: abl,
+                question,
+                force,
+            } => {
+                let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
+                let out = ablation::run_init(
+                    &repo,
+                    ablation::InitAblationRequest {
+                        problem: &problem,
+                        ablation: &abl,
+                        question: question.as_deref(),
+                        force,
+                    },
+                )?;
                 print_json(&out)
             }
             AblationCommands::New {

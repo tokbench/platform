@@ -16,6 +16,31 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RaceRegimeRaw {
+    pub name: String,
+    pub median_ratio: f64,
+    pub ci95_low: f64,
+    pub ci95_high: f64,
+    pub peak_a_ns: f64,
+    pub peak_b_ns: f64,
+    pub p50_a_ns: f64,
+    pub p50_b_ns: f64,
+    pub wins_b: i32,
+    #[serde(default)]
+    pub share_b_pct: f64,
+    #[serde(default)]
+    pub throughput_unit: Option<String>,
+    #[serde(default)]
+    pub peak_a_throughput: Option<f64>,
+    #[serde(default)]
+    pub peak_b_throughput: Option<f64>,
+    #[serde(default)]
+    pub p50_a_throughput: Option<f64>,
+    #[serde(default)]
+    pub p50_b_throughput: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RaceRunnerRaw {
     pub problem: String,
     pub pairs: i32,
@@ -29,6 +54,42 @@ pub struct RaceRunnerRaw {
     pub wins_b: i32,
     pub promotion_threshold: f64,
     pub promoted_v2_ok: bool,
+    #[serde(default)]
+    pub throughput_unit: Option<String>,
+    #[serde(default)]
+    pub peak_a_throughput: Option<f64>,
+    #[serde(default)]
+    pub peak_b_throughput: Option<f64>,
+    #[serde(default)]
+    pub p50_a_throughput: Option<f64>,
+    #[serde(default)]
+    pub p50_b_throughput: Option<f64>,
+    #[serde(default)]
+    pub regimes: Vec<RaceRegimeRaw>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RaceRegimeOutput {
+    pub name: String,
+    pub champion_p50_us: f64,
+    pub challenger_p50_us: f64,
+    pub champion_peak_us: f64,
+    pub challenger_peak_us: f64,
+    pub challenger_share_pct: f64,
+    pub median_ratio: f64,
+    pub ci95_low: f64,
+    pub ci95_high: f64,
+    pub wins_challenger: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub throughput_unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub champion_p50_throughput: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub challenger_p50_throughput: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub champion_peak_throughput: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub challenger_peak_throughput: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -43,12 +104,89 @@ pub struct RaceOutput {
     pub challenger_p50_ms: f64,
     pub champion_peak_ms: f64,
     pub challenger_peak_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub throughput_unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub champion_p50_throughput: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub challenger_p50_throughput: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub champion_peak_throughput: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub challenger_peak_throughput: Option<f64>,
     pub median_ratio: f64,
     pub ci95_low: f64,
     pub ci95_high: f64,
     pub wins_challenger: i32,
     pub promotion_threshold: f64,
     pub promoted: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub regimes: Vec<RaceRegimeOutput>,
+}
+
+fn round_dp(v: f64, scale: f64) -> f64 {
+    (v * scale).round() / scale
+}
+
+impl RaceRegimeOutput {
+    pub fn from_raw(r: RaceRegimeRaw) -> Self {
+        Self {
+            name: r.name,
+            champion_p50_us: round_dp(r.p50_a_ns / 1e3, 10.0),
+            challenger_p50_us: round_dp(r.p50_b_ns / 1e3, 10.0),
+            champion_peak_us: round_dp(r.peak_a_ns / 1e3, 10.0),
+            challenger_peak_us: round_dp(r.peak_b_ns / 1e3, 10.0),
+            challenger_share_pct: round_dp(r.share_b_pct, 10.0),
+            median_ratio: r.median_ratio,
+            ci95_low: r.ci95_low,
+            ci95_high: r.ci95_high,
+            wins_challenger: r.wins_b,
+            throughput_unit: r.throughput_unit,
+            champion_p50_throughput: r.p50_a_throughput.map(|x| round_dp(x, 100.0)),
+            challenger_p50_throughput: r.p50_b_throughput.map(|x| round_dp(x, 100.0)),
+            champion_peak_throughput: r.peak_a_throughput.map(|x| round_dp(x, 100.0)),
+            challenger_peak_throughput: r.peak_b_throughput.map(|x| round_dp(x, 100.0)),
+        }
+    }
+}
+
+impl RaceOutput {
+    pub fn from_raw(
+        problem: String,
+        hw: &HardwareProfile,
+        champion: String,
+        challenger: String,
+        raw: RaceRunnerRaw,
+    ) -> Self {
+        Self {
+            problem,
+            cpu_model: hw.cpu_model.clone(),
+            sku_id: hw.sku_id.clone(),
+            champion,
+            challenger,
+            pairs: raw.pairs,
+            champion_p50_ms: round_dp(raw.p50_a_ns / 1e6, 1000.0),
+            challenger_p50_ms: round_dp(raw.p50_b_ns / 1e6, 1000.0),
+            champion_peak_ms: round_dp(raw.peak_a_ns / 1e6, 1000.0),
+            challenger_peak_ms: round_dp(raw.peak_b_ns / 1e6, 1000.0),
+            throughput_unit: raw.throughput_unit,
+            champion_p50_throughput: raw.p50_a_throughput.map(|x| round_dp(x, 100.0)),
+            challenger_p50_throughput: raw.p50_b_throughput.map(|x| round_dp(x, 100.0)),
+            champion_peak_throughput: raw.peak_a_throughput.map(|x| round_dp(x, 100.0)),
+            challenger_peak_throughput: raw.peak_b_throughput.map(|x| round_dp(x, 100.0)),
+            median_ratio: raw.median_ratio,
+            ci95_low: raw.ci95_low,
+            ci95_high: raw.ci95_high,
+            wins_challenger: raw.wins_b,
+            promotion_threshold: raw.promotion_threshold,
+            promoted: raw.promoted_v2_ok,
+            regimes: raw
+                .regimes
+                .into_iter()
+                .map(RaceRegimeOutput::from_raw)
+                .collect(),
+        }
+    }
 }
 
 pub fn ensure_race_runner(repo: &KernelsRepo) -> CliResult<PathBuf> {
@@ -213,5 +351,126 @@ pub fn resolve_champion(
             }
             Ok((best, candidates))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hardware::HardwareProfile;
+
+    fn dummy_hw() -> HardwareProfile {
+        HardwareProfile {
+            os: "macos".into(),
+            arch: "arm64".into(),
+            vendor: "apple".into(),
+            cpu_model: "Apple M3 Pro".into(),
+            cpu_id_raw: "test".into(),
+            sku_id: "apple_m3_pro_6p6e_arm64".into(),
+            microarch_id: "apple_m3_series".into(),
+            isa_family_id: "arm64_neon_dotprod_i8mm".into(),
+            inheritance_chain: vec!["generic".into()],
+            total_cores: 12,
+            physical_cores: 12,
+            p_cores: 6,
+            e_cores: 6,
+            cache_line_bytes: 128,
+            ram_gb: 36.0,
+            caches_kb: Default::default(),
+            isa_features: vec!["neon".into()],
+        }
+    }
+
+    #[test]
+    fn legacy_race_runner_json_remains_compatible() {
+        let legacy = r#"{
+            "problem": "utf8_validate",
+            "pairs": 24,
+            "median_ratio": 12.5,
+            "ci95_low": 12.1,
+            "ci95_high": 12.9,
+            "peak_a_ns": 5000000.0,
+            "peak_b_ns": 400000.0,
+            "p50_a_ns": 5100000.0,
+            "p50_b_ns": 410000.0,
+            "wins_b": 24,
+            "promotion_threshold": 1.015,
+            "promoted_v2_ok": true,
+            "raw_pairs_ns": [[5100000, 410000]]
+        }"#;
+        let raw: RaceRunnerRaw = serde_json::from_str(legacy).expect("parse legacy JSON");
+        assert!(raw.regimes.is_empty());
+        assert!(raw.throughput_unit.is_none());
+
+        let out = RaceOutput::from_raw(
+            "utf8_validate".into(),
+            &dummy_hw(),
+            "champ.c".into(),
+            "chall.c".into(),
+            raw,
+        );
+        let val = serde_json::to_value(&out).expect("serialize RaceOutput");
+        assert!(val.get("regimes").is_none());
+        assert!(val.get("throughput_unit").is_none());
+        assert_eq!(val["champion_p50_ms"], 5.1);
+        assert_eq!(val["challenger_p50_ms"], 0.41);
+    }
+
+    #[test]
+    fn multi_regime_race_runner_json_populates_breakdown() {
+        let multi = r#"{
+            "problem": "u32_intersect",
+            "pairs": 24,
+            "median_ratio": 7.0,
+            "ci95_low": 6.5,
+            "ci95_high": 7.4,
+            "peak_a_ns": 1840000.0,
+            "peak_b_ns": 217000.0,
+            "p50_a_ns": 1895000.0,
+            "p50_b_ns": 270000.0,
+            "wins_b": 24,
+            "promotion_threshold": 1.015,
+            "promoted_v2_ok": true,
+            "throughput_unit": "Melems/s",
+            "peak_a_throughput": 574.33,
+            "peak_b_throughput": 4869.9,
+            "p50_a_throughput": 557.66,
+            "p50_b_throughput": 3913.96,
+            "regimes": [
+                {
+                    "name": "dense",
+                    "median_ratio": 7.2,
+                    "ci95_low": 6.9,
+                    "ci95_high": 7.5,
+                    "peak_a_ns": 540000.0,
+                    "peak_b_ns": 69500.0,
+                    "p50_a_ns": 560000.0,
+                    "p50_b_ns": 78000.0,
+                    "wins_b": 24,
+                    "share_b_pct": 33.42,
+                    "throughput_unit": "Melems/s",
+                    "peak_a_throughput": 485.45,
+                    "peak_b_throughput": 3771.86,
+                    "p50_a_throughput": 468.11,
+                    "p50_b_throughput": 3360.82
+                }
+            ]
+        }"#;
+        let raw: RaceRunnerRaw = serde_json::from_str(multi).expect("parse multi JSON");
+        let out = RaceOutput::from_raw(
+            "u32_intersect".into(),
+            &dummy_hw(),
+            "baseline.c".into(),
+            "hybrid.c".into(),
+            raw,
+        );
+        assert_eq!(out.throughput_unit.as_deref(), Some("Melems/s"));
+        assert_eq!(out.challenger_peak_throughput, Some(4869.9));
+        assert_eq!(out.regimes.len(), 1);
+        assert_eq!(out.regimes[0].name, "dense");
+        assert_eq!(out.regimes[0].challenger_p50_us, 78.0);
+        assert_eq!(out.regimes[0].challenger_peak_us, 69.5);
+        assert_eq!(out.regimes[0].challenger_share_pct, 33.4);
+        assert_eq!(out.regimes[0].challenger_peak_throughput, Some(3771.86));
     }
 }
