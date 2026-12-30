@@ -1,0 +1,12 @@
+.DS_Store
+node_modules/
+.next/
+out/
+.env
+.env.local
+apps/web/data/
+target/
+*.dylib
+*.so
+*.key
+!*.pub

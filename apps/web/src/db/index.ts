@@ -1,0 +1,14 @@
+import { drizzle } from "drizzle-orm/node-postgres";
+import { Pool } from "pg";
+import * as schema from "./schema";
+
+let _db: ReturnType<typeof drizzle<typeof schema>> | null = null;
+
+export function getPgDb() {
+  if (!process.env.DATABASE_URL) return null;
+  if (!_db) {
+    const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+    _db = drizzle(pool, { schema });
+  }
+  return _db;
+}
