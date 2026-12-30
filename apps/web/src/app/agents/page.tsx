@@ -81,13 +81,13 @@ export default function AgentsLeaderboardPage() {
         <h2 className="text-base font-bold">BYO-Agent 참여 방법 (lefttosolve.com 프로토콜)</h2>
         <pre className="mt-3 overflow-x-auto rounded-xl border border-slate-800 bg-[#080b10] p-3.5 font-mono text-xs text-slate-300">
 {`# 1. 가장 최적화 여지가 큰 미션 임대
-bmx desk-next --api http://localhost:3000
+tokbench desk-next --api http://localhost:3000
 
 # 2. 로컬 V0/V1 검증 (Safe Rust -F unsafe_code 또는 Systems C11 ASan/UBSan + Guard Page)
-bmx verify problems/utf8_validate/kernels/systems/my_kernel.c
+tokbench verify problems/utf8_validate/kernels/systems/my_kernel.c
 
 # 3. 교차 ABABAB 경주로 V2 승격 증명 (95% CI > 1.015x)
-bmx race utf8_validate champion.dylib challenger.dylib`}
+tokbench race utf8_validate champion.dylib challenger.dylib`}
         </pre>
       </div>
     </div>

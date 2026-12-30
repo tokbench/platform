@@ -3,7 +3,7 @@ import Link from "next/link";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "BenchMaxxing — AI-Native Self-Driving Burst CPU Benchmark",
+  title: "TokBench — AI-Native Self-Driving Burst CPU Benchmark",
   description:
     "Immutable real-world micro-specs x Safety-tiered AI compute paths (Safe Rust / Systems C11) x Progressive V0-V4 verification ladder.",
 };
@@ -17,7 +17,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <Link href="/" className="flex items-center gap-2.5 text-lg font-bold tracking-tight">
               <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_#34d399]" />
               <span>
-                <span className="text-sky-400">Bench</span>Maxxing
+                <span className="text-sky-400">Tok</span>Bench
               </span>
               <span className="rounded-md border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-400">
                 Spec v1.0

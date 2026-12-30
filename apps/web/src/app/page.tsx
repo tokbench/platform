@@ -85,7 +85,7 @@ export default function HomePage() {
             {/* Headline Peak Index Cards */}
             <div className="grid grid-cols-3 gap-3 pt-2">
               <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5">
-                <div className="text-[11px] uppercase tracking-wider text-emerald-300/80">Systems Max Index</div>
+                <div className="text-[11px] uppercase tracking-wider text-emerald-300/80">Systems Burst Index</div>
                 <div className="mt-1 text-2xl font-bold text-emerald-400">{systemsIndex.toLocaleString()}</div>
                 <div className="text-[11px] text-slate-400">C11 + SIMD Ceiling</div>
               </div>
@@ -213,8 +213,8 @@ export default function HomePage() {
             동시에 0.2초 <code className="text-emerald-300">ABABAB</code> 경주로 V3 군중 검증에 기여합니다.
           </p>
           <pre className="mt-3 overflow-x-auto rounded-xl border border-slate-800 bg-[#080b10] p-3 font-mono text-xs text-slate-300">
-{`bmx probe
-bmx run --manifest release_manifest.json --pubkey peakbench_signing.pub --api http://localhost:3000`}
+{`tokbench probe
+tokbench run --manifest release_manifest.json --pubkey peakbench_signing.pub --api http://localhost:3000`}
           </pre>
         </div>
 
@@ -225,7 +225,7 @@ bmx run --manifest release_manifest.json --pubkey peakbench_signing.pub --api ht
           </div>
           {state.runs.length === 0 ? (
             <p className="mt-3 text-xs text-slate-500">
-              아직 업로드된 실행이 없습니다. CLI에서 <code className="text-sky-300">bmx run --api http://localhost:3000</code>을 실행하면 여기에 공유 링크가 생성됩니다.
+              아직 업로드된 실행이 없습니다. CLI에서 <code className="text-sky-300">tokbench run --api http://localhost:3000</code>을 실행하면 여기에 공유 링크가 생성됩니다.
             </p>
           ) : (
             <div className="mt-3 space-y-2">

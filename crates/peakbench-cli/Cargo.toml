@@ -1,12 +1,12 @@
 [package]
-name = "benchmaxxing-cli"
+name = "tokbench-cli"
 version = "0.1.0"
 edition = "2024"
-description = "BenchMaxxing (bmx) — 2-Track Burst CPU Benchmark CLI (Zero-Compiler Signed Runner + AI Dev Verifier)"
+description = "TokBench — 2-Track Burst CPU Benchmark CLI (Zero-Compiler Signed Runner + AI Dev Verifier)"
 license = "MIT OR Apache-2.0"
 
 [[bin]]
-name = "bmx"
+name = "tokbench"
 path = "src/main.rs"
 
 [dependencies]

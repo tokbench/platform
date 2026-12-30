@@ -30,7 +30,7 @@ export default async function RunResultPage({ params }: { params: Promise<{ id: 
             </div>
           </div>
           <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-5 py-3 text-right">
-            <div className="text-xs text-emerald-300">BenchMaxxing Burst Index</div>
+            <div className="text-xs text-emerald-300">TokBench Burst Index</div>
             <div className="font-mono text-3xl font-bold text-emerald-400">{run.peakIndex}</div>
           </div>
         </div>

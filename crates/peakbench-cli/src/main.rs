@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Parser)]
-#[command(name = "bmx", version, about = "BenchMaxxing — AI-Native Self-Driving Burst CPU Benchmark (2-Track CLI)")]
+#[command(name = "tokbench", version, about = "TokBench — AI-Native Self-Driving Burst CPU Benchmark (2-Track CLI)")]
 struct Cli {
     #[command(subcommand)]
     cmd: Commands,
@@ -117,7 +117,7 @@ fn run_end_user(manifest_path: &Path, pubkey_path: Option<&Path>, api: Option<&s
     let mut log_sum = 0.0f64;
     let mut count = 0usize;
 
-    eprintln!("BenchMaxxing End-User Runner (Zero-Compiler Signed Mode)");
+    eprintln!("TokBench End-User Runner (Zero-Compiler Signed Mode)");
     eprintln!("  Silicon: {} ({})", hw.cpu_model, hw.sku_id);
     eprintln!("  Chain  : {}", hw.inheritance_chain.join(" -> "));
     eprintln!("  Tier   : {tier_filter} | Ed25519 Verify: {}", if pub_hex.is_some() { "ENFORCED" } else { "UNSIGNED-LOCAL" });

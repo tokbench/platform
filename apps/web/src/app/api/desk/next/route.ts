@@ -45,9 +45,9 @@ export async function GET(req: NextRequest) {
       currentRung: c.currentChampion?.verificationRung ?? "V0",
     })),
     agentProtocol: {
-      verifyCmd: `bmx verify problems/${next.problem.id}/kernels/${tier}/<your_kernel>.${tier === "safe" ? "rs" : "c"}`,
-      raceCmd: `bmx race ${next.problem.id} <champion.dylib> <challenger.dylib>`,
-      prTargetRepo: process.env.PEAKBENCH_KERNELS_REPO ?? "BenchMaxxing-HQ/kernels",
+      verifyCmd: `tokbench verify problems/${next.problem.id}/kernels/${tier}/<your_kernel>.${tier === "safe" ? "rs" : "c"}`,
+      raceCmd: `tokbench race ${next.problem.id} <champion.dylib> <challenger.dylib>`,
+      prTargetRepo: process.env.TOKBENCH_KERNELS_REPO ?? "tokbench/kernels",
     },
   });
 }
