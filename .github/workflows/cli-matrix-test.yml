@@ -43,7 +43,7 @@ jobs:
             expected_arch: arm64
             msvc_arch: ""
           - label: macOS ARM64
-            os: macos-26
+            os: xcode-27
             expected_os: macos
             expected_arch: arm64
             msvc_arch: ""
