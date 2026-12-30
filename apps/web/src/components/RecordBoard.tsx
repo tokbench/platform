@@ -1,9 +1,11 @@
-import { CHIPS, kernelUrl, PROBLEMS } from "@/lib/records";
+import { kernelUrl, loadRecordBoard } from "@/lib/records";
 
 const ROW_HEAD =
   "sticky left-0 z-10 w-[124px] min-w-[124px] bg-ink pr-3 text-left sm:w-[228px] sm:min-w-[228px]";
 
-export function RecordBoard() {
+export async function RecordBoard() {
+  const { problems, chips, repoUrl } = await loadRecordBoard();
+
   return (
     <div
       role="region"
@@ -15,7 +17,7 @@ export function RecordBoard() {
         <thead>
           <tr>
             <td className={ROW_HEAD} />
-            {PROBLEMS.map((problem) => (
+            {problems.map((problem) => (
               <th
                 key={problem.id}
                 scope="col"
@@ -34,7 +36,7 @@ export function RecordBoard() {
             >
               Your CPU
             </th>
-            {PROBLEMS.map((problem) => (
+            {problems.map((problem) => (
               <td key={problem.id} className="cell">
                 <div className="whitespace-nowrap bg-flag text-[20px] font-extrabold tracking-[-0.02em] text-ink">
                   Your name
@@ -42,7 +44,7 @@ export function RecordBoard() {
               </td>
             ))}
           </tr>
-          {CHIPS.map((chip) => (
+          {chips.map((chip) => (
             <tr key={chip.name}>
               <th
                 scope="row"
@@ -50,13 +52,29 @@ export function RecordBoard() {
               >
                 {chip.name}
               </th>
-              {PROBLEMS.map((problem) => {
+              {problems.map((problem) => {
                 const record = chip.records[problem.id];
+                const title = record
+                  ? [
+                      record.kernel,
+                      record.baseline_ms
+                        ? `${(record.baseline_ms / record.ms).toFixed(1)}× vs baseline (${record.baseline_ms.toFixed(2)} ms)`
+                        : null,
+                      record.verification === "lab_verified"
+                        ? "Lab verified"
+                        : record.verification === "self_reported"
+                          ? "Self-reported PR benchmark"
+                          : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")
+                  : undefined;
                 return (
                   <td key={problem.id} className="cell">
                     {record ? (
                       <a
-                        href={kernelUrl(problem.id, record.kernel)}
+                        href={kernelUrl(problem.id, record.kernel, repoUrl)}
+                        title={title}
                         className="bg-white leading-[1.2] text-ink hover:bg-flag"
                       >
                         <span className="text-[21px] font-extrabold tracking-[-0.02em]">

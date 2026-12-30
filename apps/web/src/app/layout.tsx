@@ -21,7 +21,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: "TokBench",
     description:
-      "Your compiler left 21× on the table. Hold the record for your CPU.",
+      "Your compiler left 30× on the table. Hold the record for your CPU.",
     url: "https://tokbench.app",
     siteName: "TokBench",
     type: "website",

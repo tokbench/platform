@@ -31,7 +31,7 @@ You are probably reading this because a user asked you to solve a problem for th
    tokbench race <generated_kernel_path>
    ```
 8. If `"promoted": false` (95% CI lower bound `<= 1.015x`), say so and iterate on the algorithm until you beat the champion cleanly.
-9. Run the full PR pre-flight gate before opening a PR:
+9. Run the full PR pre-flight gate before opening a PR, and paste the emitted `pr_result_block` (`<!-- tokbench-result ... -->`) into the PR description so the leaderboard updates automatically on merge:
    ```bash
    tokbench check-pr
    ```
