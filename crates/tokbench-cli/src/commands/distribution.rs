@@ -1,6 +1,7 @@
 use crate::error::{CliError, CliResult};
 use crate::hardware::HardwareProfile;
 use crate::release::manifest::ReleaseManifest;
+use crate::release::updater::{UpdateOptions, UpdateOutput, run_self_update};
 use crate::release::{runner, signing};
 use std::fs;
 use std::path::Path;
@@ -166,4 +167,18 @@ pub fn run_desk_next(hw: &HardwareProfile, api: &str) -> CliResult<()> {
         .map_err(|e| CliError::new(format!("json parse failed: {e}")))?;
     println!("{}", serde_json::to_string_pretty(&resp).unwrap());
     Ok(())
+}
+
+pub fn run_update(
+    check_only: bool,
+    target_version: Option<&str>,
+    force: bool,
+    install_path: Option<&Path>,
+) -> CliResult<UpdateOutput> {
+    run_self_update(UpdateOptions {
+        check_only,
+        target_version,
+        force,
+        install_path,
+    })
 }

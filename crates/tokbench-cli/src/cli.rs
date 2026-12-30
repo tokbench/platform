@@ -171,6 +171,22 @@ enum Commands {
         #[arg(long, default_value = "http://127.0.0.1:3000")]
         api: String,
     },
+
+    /// Check for and install the latest SHA-256-verified prebuilt `tokbench` CLI release
+    Update {
+        /// Only check if a newer release is available without modifying the binary
+        #[arg(long)]
+        check: bool,
+        /// Install a specific release tag or semver (e.g. `cli-v0.1.5` or `0.1.5`)
+        #[arg(long)]
+        version: Option<String>,
+        /// Reinstall even when already on the target/latest version
+        #[arg(long)]
+        force: bool,
+        /// Override destination binary path instead of replacing the running executable
+        #[arg(long)]
+        install_path: Option<PathBuf>,
+    },
 }
 
 pub fn dispatch() -> CliResult<()> {
@@ -374,6 +390,20 @@ pub fn dispatch() -> CliResult<()> {
         Commands::DeskNext { api } => {
             let hw = probe_hardware();
             distribution::run_desk_next(&hw, &api)
+        }
+        Commands::Update {
+            check,
+            version,
+            force,
+            install_path,
+        } => {
+            let out = distribution::run_update(
+                check,
+                version.as_deref(),
+                force,
+                install_path.as_deref(),
+            )?;
+            print_json(&out)
         }
     }
 }

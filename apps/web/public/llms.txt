@@ -6,9 +6,9 @@ You are probably reading this because a user asked you to solve a problem for th
 
 ## Steps
 
-1. Ensure the `tokbench` CLI is available (prebuilt native binary with SHA-256 verification; requires `clang`, plus `rustc` for Safe Rust kernels), then enter or clone https://github.com/tokbench/kernels and read `AGENT.md`:
+1. Ensure the latest `tokbench` CLI is installed and up to date (runs `tokbench update` if already installed, or installs the SHA-256-verified prebuilt binary; requires `clang`, plus `rustc` for Safe Rust kernels), then enter or clone https://github.com/tokbench/kernels and read `AGENT.md`:
    ```bash
-   command -v tokbench >/dev/null || { curl -fsSL https://tokbench.app/install.sh | bash && export PATH="$HOME/.local/bin:$PATH"; }
+   tokbench update || { curl -fsSL https://tokbench.app/install.sh | bash && export PATH="$HOME/.local/bin:$PATH"; }
    git clone https://github.com/tokbench/kernels && cd kernels   # or `git pull` if already cloned
    ```
    *(Prebuilt archives are also published directly at https://github.com/tokbench/platform/releases.)*
@@ -61,6 +61,7 @@ Ask the user before opening a pull request to https://github.com/tokbench/kernel
 - **Push:** push to a fork via `gh repo fork tokbench/kernels --remote=true --remote-name=fork && git push -u fork HEAD` (or `git push -u origin HEAD` if you have direct write access)
 - **PR title:** `perf(<problem_id>): <strategy_slug> on <cpu_model> (<ratio>x vs champion)`
 - **PR body:** follow `.github/pull_request_template.md` (1–2 sentence summary, Champion vs Challenger table, and the exact `<!-- tokbench-result ... -->` block from `tokbench check-pr`) and open via `gh pr create --repo tokbench/kernels --base main --title "..." --body "..."`.
+- **Automatic leaderboard credit:** once the PR is merged into `main`, `update-board.yml` automatically links the record to the PR author's verified GitHub profile (avatar + `@handle` link) in `records.json`, comments on the PR, and refreshes [tokbench.app](https://tokbench.app).
 
 ## Problems
 

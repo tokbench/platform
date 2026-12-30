@@ -205,6 +205,10 @@ jobs:
 
           # 1. Native Hardware Probe assertions
           hw, _ = run_json(["probe"])
+
+          # 1b. Self-update check (read-only GitHub redirect + semver probe)
+          upd, _ = run_json(["update", "--check"])
+          assert upd["ok"] and upd["latest_tag"].startswith("cli-v") and upd["latest_version"], f"update --check failed: {upd}"
           assert hw["os"] == os.environ["EXPECTED_OS"], f"os mismatch: {hw['os']}"
           assert hw["arch"] == os.environ["EXPECTED_ARCH"], f"arch mismatch: {hw['arch']}"
           assert hw["total_cores"] >= 1, f"bad total_cores: {hw}"
