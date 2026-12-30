@@ -86,9 +86,50 @@ jobs:
 
       - name: Setup MSVC Developer Environment (Windows)
         if: matrix.expected_os == 'windows'
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: ${{ matrix.msvc_arch }}
+        shell: pwsh
+        env:
+          MSVC_ARCH: ${{ matrix.msvc_arch }}
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $req = if ($env:MSVC_ARCH -eq 'arm64') {
+            'Microsoft.VisualStudio.Component.VC.Tools.ARM64'
+          } else {
+            'Microsoft.VisualStudio.Component.VC.Tools.x86.x64'
+          }
+          $vsPath = & $vswhere -latest -products * -requires $req -property installationPath
+          if (-not $vsPath) {
+            $vsPath = & $vswhere -latest -products * -property installationPath
+          }
+          $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvarsall.bat"
+          if (-not (Test-Path $vcvars)) {
+            throw "vcvarsall.bat not found under $vsPath"
+          }
+          $before = @{}
+          Get-ChildItem Env: | ForEach-Object { $before[$_.Name.ToUpperInvariant()] = $_.Value }
+          $lines = cmd /d /s /c "call `"$vcvars`" $env:MSVC_ARCH >nul && set"
+          if ($LASTEXITCODE -ne 0 -and $env:MSVC_ARCH -eq 'arm64') {
+            $lines = cmd /d /s /c "call `"$vcvars`" amd64_arm64 >nul && set"
+          }
+          if ($LASTEXITCODE -ne 0) {
+            throw "vcvarsall.bat failed with exit code $LASTEXITCODE"
+          }
+          foreach ($line in $lines) {
+            $eq = $line.IndexOf('=')
+            if ($eq -le 0) { continue }
+            $k = $line.Substring(0, $eq)
+            $v = $line.Substring($eq + 1)
+            if ($k -ieq 'PATH') {
+              $oldSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+              foreach ($p in ($env:PATH -split ';')) { if ($p) { [void]$oldSet.Add($p) } }
+              $added = @()
+              foreach ($p in ($v -split ';')) { if ($p -and -not $oldSet.Contains($p)) { $added += $p } }
+              if ($added.Count -gt 0) {
+                $added | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+              }
+            } elseif ($before[$k.ToUpperInvariant()] -ne $v -and $v -notmatch "[\r\n]") {
+              "$k=$v" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
 
       - name: Ensure clang is installed (Linux)
         if: matrix.expected_os == 'linux'
