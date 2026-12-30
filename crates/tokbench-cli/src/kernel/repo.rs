@@ -11,6 +11,15 @@ pub struct KernelsRepo {
 }
 
 impl KernelsRepo {
+    /// Canonicalize `p` and strip Windows verbatim `\\?\` prefix so prefix matching,
+    /// JSON paths, and downstream C/Rust/git invocations stay consistent across OSes.
+    pub fn normalize_path(p: &Path) -> CliResult<PathBuf> {
+        let canon = p
+            .canonicalize()
+            .map_err(|e| CliError::new(format!("canonicalize `{}`: {e}", p.display())))?;
+        Ok(strip_windows_verbatim(canon))
+    }
+
     fn is_valid_root(p: &Path) -> bool {
         p.join("core/tokbench_abi.h").is_file() && p.join("problems").is_dir()
     }
@@ -18,10 +27,7 @@ impl KernelsRepo {
     pub fn discover(explicit: Option<&Path>) -> CliResult<Self> {
         if let Some(p) = explicit {
             if Self::is_valid_root(p) {
-                let root = p
-                    .canonicalize()
-                    .map_err(|e| CliError::new(format!("canonicalize {}: {e}", p.display())))?;
-                return Ok(Self { root });
+                return Ok(Self { root: Self::normalize_path(p)? });
             }
             return Err(CliError::new(format!(
                 "`{}` is not a valid tokbench-kernels repository (missing core/tokbench_abi.h or problems/)",
@@ -32,11 +38,11 @@ impl KernelsRepo {
         let cwd = std::env::current_dir().map_err(|e| CliError::new(format!("cwd failed: {e}")))?;
         for anc in cwd.ancestors() {
             if Self::is_valid_root(anc) {
-                return Ok(Self { root: anc.to_path_buf() });
+                return Ok(Self { root: Self::normalize_path(anc)? });
             }
             let sibling = anc.join("tokbench-kernels");
             if Self::is_valid_root(&sibling) {
-                return Ok(Self { root: sibling });
+                return Ok(Self { root: Self::normalize_path(&sibling)? });
             }
         }
         Err(CliError::new(
@@ -113,7 +119,7 @@ impl KernelsRepo {
     }
 
     pub fn infer_problem_and_tier(&self, kernel_path: &Path) -> CliResult<(String, KernelTier)> {
-        let abs_kernel = kernel_path.canonicalize().map_err(|e| {
+        let abs_kernel = Self::normalize_path(kernel_path).map_err(|e| {
             CliError::new(format!("kernel path `{}` not found: {e}", kernel_path.display()))
         })?;
         let rel = abs_kernel.strip_prefix(&self.root).map_err(|_| {
@@ -224,6 +230,20 @@ impl KernelsRepo {
         }
         Ok(changed)
     }
+}
+
+fn strip_windows_verbatim(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = p.to_str() {
+            if let Some(stripped) = s.strip_prefix(r"\\?\") {
+                if !stripped.starts_with("UNC\\") {
+                    return PathBuf::from(stripped);
+                }
+            }
+        }
+    }
+    p
 }
 
 fn read_sorted_ext(dir: &Path, ext: &str, tier: KernelTier) -> Vec<(PathBuf, KernelTier)> {

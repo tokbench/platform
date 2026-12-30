@@ -38,14 +38,14 @@ pub fn discover_compatible(
     hw: &HardwareProfile,
     exclude_path: Option<&Path>,
 ) -> CliResult<Vec<CandidateKernel>> {
-    let exclude_abs = exclude_path.and_then(|p| p.canonicalize().ok());
+    let exclude_abs = exclude_path.and_then(|p| KernelsRepo::normalize_path(p).ok());
     let manifest_champs = ReleaseManifest::load(&repo.manifest_path())
         .map(|m| m.champions_for(problem))
         .unwrap_or_default();
 
     let mut candidates = Vec::new();
     for (fp, tier) in repo.list_kernel_files(problem, tier_filter)? {
-        let abs_fp = fp.canonicalize().unwrap_or_else(|_| fp.clone());
+        let abs_fp = KernelsRepo::normalize_path(&fp).unwrap_or_else(|_| fp.clone());
         if exclude_abs.as_ref() == Some(&abs_fp) {
             continue;
         }
