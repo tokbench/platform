@@ -307,20 +307,30 @@ fn arch_guard_for(arch: &str, requires: &[String]) -> (String, &'static str, Str
     match arch {
         "arm64" => {
             let mut conds = vec!["(defined(__aarch64__) || defined(_M_ARM64))".to_string()];
-            if requires.iter().any(|r| r == "neon") {
-                conds.push("defined(__ARM_NEON)".into());
-            }
-            if requires.iter().any(|r| r == "dotprod") {
-                conds.push("defined(__ARM_FEATURE_DOTPROD)".into());
-            }
-            if requires.iter().any(|r| r == "i8mm") {
-                conds.push("defined(__ARM_FEATURE_MATMUL_INT8)".into());
-            }
-            if requires.iter().any(|r| r == "sve") {
-                conds.push("defined(__ARM_FEATURE_SVE)".into());
-            }
-            if requires.iter().any(|r| r == "sve2") {
-                conds.push("defined(__ARM_FEATURE_SVE2)".into());
+            for r in requires {
+                let guard = match r.as_str() {
+                    "neon" => "defined(__ARM_NEON)",
+                    "fp16" => "defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)",
+                    "dotprod" => "defined(__ARM_FEATURE_DOTPROD)",
+                    "i8mm" => "defined(__ARM_FEATURE_MATMUL_INT8)",
+                    "bf16" => "defined(__ARM_FEATURE_BF16_VECTOR_ARITHMETIC)",
+                    "sve" => "defined(__ARM_FEATURE_SVE)",
+                    "sve2" => "defined(__ARM_FEATURE_SVE2)",
+                    "sme" => "defined(__ARM_FEATURE_SME)",
+                    "sme2" => "defined(__ARM_FEATURE_SME2)",
+                    "crc32" => "defined(__ARM_FEATURE_CRC32)",
+                    "aes" => "defined(__ARM_FEATURE_AES)",
+                    "pmull" => "(defined(__ARM_FEATURE_CRYPTO) || defined(__ARM_FEATURE_AES))",
+                    "sha2" => "(defined(__ARM_FEATURE_SHA2) || defined(__ARM_FEATURE_CRYPTO))",
+                    "sha3" => "defined(__ARM_FEATURE_SHA3)",
+                    "sha512" => "defined(__ARM_FEATURE_SHA512)",
+                    "lse" => "defined(__ARM_FEATURE_ATOMICS)",
+                    "rcpc" => "defined(__ARM_FEATURE_RCPC)",
+                    _ => "0",
+                };
+                if !conds.iter().any(|c| c == guard) {
+                    conds.push(guard.to_string());
+                }
             }
             (format!("#if {}", conds.join(" && ")), "#endif", String::new())
         }
@@ -727,6 +737,144 @@ PB_EXPORT int pb_utf8_validate(const uint8_t *src, size_t len) {
             "dual-copy smoke header failed to compile:\n{}\n--- HEADER ---\n{}",
             String::from_utf8_lossy(&out.stderr),
             hdr
+        );
+    }
+
+    #[test]
+    fn arm64_arch_guard_covers_optional_extensions_and_fails_closed() {
+        let (g_sha3, _, _) = arch_guard_for("arm64", &["neon".into(), "sha3".into()]);
+        assert_eq!(
+            g_sha3,
+            "#if (defined(__aarch64__) || defined(_M_ARM64)) && defined(__ARM_NEON) && defined(__ARM_FEATURE_SHA3)"
+        );
+
+        let (g_multi, _, _) = arch_guard_for(
+            "arm64",
+            &[
+                "neon".into(),
+                "dotprod".into(),
+                "fp16".into(),
+                "crc32".into(),
+                "lse".into(),
+                "rcpc".into(),
+                "bf16".into(),
+                "i8mm".into(),
+                "sme".into(),
+            ],
+        );
+        assert!(g_multi.contains("defined(__ARM_FEATURE_DOTPROD)"));
+        assert!(g_multi.contains("defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)"));
+        assert!(g_multi.contains("defined(__ARM_FEATURE_CRC32)"));
+        assert!(g_multi.contains("defined(__ARM_FEATURE_ATOMICS)"));
+        assert!(g_multi.contains("defined(__ARM_FEATURE_RCPC)"));
+        assert!(g_multi.contains("defined(__ARM_FEATURE_BF16_VECTOR_ARITHMETIC)"));
+        assert!(g_multi.contains("defined(__ARM_FEATURE_MATMUL_INT8)"));
+        assert!(g_multi.contains("defined(__ARM_FEATURE_SME)"));
+
+        let (g_unknown, _, _) = arch_guard_for("arm64", &["neon".into(), "future_ext99".into()]);
+        assert!(g_unknown.ends_with("&& 0"), "expected fail-closed guard, got: {g_unknown}");
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn arm64_sha3_smoke_header_compiles_portably_without_sha3() {
+        let Ok(cc) = find_c_compiler() else {
+            return;
+        };
+        let tmp = TempWorkDir::new("tb_amalg_sha3").unwrap();
+        fs::create_dir_all(tmp.path().join("core")).unwrap();
+        fs::write(
+            tmp.path().join("core/tokbench_abi.h"),
+            abi::tests::SAMPLE_ABI_H,
+        )
+        .unwrap();
+        let pdir = tmp.path().join("problems/utf8_validate");
+        fs::create_dir_all(pdir.join("kernels/systems")).unwrap();
+        fs::write(
+            pdir.join("spec.json"),
+            r#"{"id":"utf8_validate","abi_function":"pb_utf8_validate"}"#,
+        )
+        .unwrap();
+        fs::write(
+            pdir.join("kernels/baseline.c"),
+            "#include \"tokbench_abi.h\"\nint pb_utf8_validate(const uint8_t *src, size_t len) { return src != 0 || len == 0; }\n",
+        )
+        .unwrap();
+
+        let sha3_kernel = r#"// tokbench-meta: target=sku:test arch=arm64 requires=neon,sha3 tier=systems model=test
+#include "tokbench_abi.h"
+#include <arm_neon.h>
+
+static inline uint8x16_t mix_bcax(uint8x16_t a, uint8x16_t b) {
+    return vbcaxq_u8(a, b, vdupq_n_u8(0x7F));
+}
+
+PB_EXPORT int pb_utf8_validate(const uint8_t *src, size_t len) {
+    if (len < 16) return src != 0 || len == 0;
+    uint8x16_t v = mix_bcax(vld1q_u8(src), vdupq_n_u8(0x80));
+    return vmaxvq_u8(v) <= 0xFF;
+}
+"#;
+        let kpath = pdir.join("kernels/systems/test__sha3.c");
+        fs::write(&kpath, sha3_kernel).unwrap();
+
+        let repo = KernelsRepo::discover(Some(tmp.path())).unwrap();
+        let meta = parse_or_infer_meta(&kpath, sha3_kernel, KernelTier::Systems);
+        let hdr =
+            render_verify_smoke_header(&repo, "utf8_validate", &kpath, &meta, sha3_kernel).unwrap();
+        assert!(hdr.contains("defined(__ARM_FEATURE_SHA3)"));
+
+        let hdr_path = tmp.path().join("tokbench_utf8_validate.h");
+        let shim_path = tmp.path().join("smoke_sha3.c");
+        fs::write(&hdr_path, &hdr).unwrap();
+        fs::write(
+            &shim_path,
+            "#define TOKBENCH_IMPLEMENTATION\n#include \"tokbench_utf8_validate.h\"\n",
+        )
+        .unwrap();
+
+        // 1. Baseline portable ARMv8.0-A compile (NO +sha3): must compile cleanly and fall back.
+        let obj_portable = tmp.path().join("smoke_v8a.o");
+        let mut portable_args = vec![
+            "-std=c11".into(),
+            "-O2".into(),
+            "-march=armv8-a".into(),
+            "-c".into(),
+            format!("-I{}", tmp.path().display()),
+            shim_path.display().to_string(),
+            "-o".into(),
+            obj_portable.display().to_string(),
+        ];
+        if cfg!(target_os = "windows") {
+            portable_args.insert(2, "-D_CRT_SECURE_NO_WARNINGS".into());
+        }
+        let out_p = run_cc(&cc, &portable_args).unwrap();
+        assert!(
+            out_p.status.success(),
+            "portable armv8-a compile failed for arm64 sha3 amalgamated header:\n{}",
+            String::from_utf8_lossy(&out_p.stderr)
+        );
+
+        // 2. SHA3-enabled compile: both duplicated copies must compile cleanly without collisions.
+        let obj_sha3 = tmp.path().join("smoke_sha3.o");
+        let mut sha3_args = vec![
+            "-std=c11".into(),
+            "-O2".into(),
+            "-march=armv8.2-a+sha3".into(),
+            "-c".into(),
+            format!("-I{}", tmp.path().display()),
+            shim_path.display().to_string(),
+            "-o".into(),
+            obj_sha3.display().to_string(),
+        ];
+        if cfg!(target_os = "windows") {
+            sha3_args.insert(2, "-D_CRT_SECURE_NO_WARNINGS".into());
+        }
+        let out_s = run_cc(&cc, &sha3_args).unwrap();
+        assert!(
+            out_s.status.success(),
+            "armv8.2-a+sha3 compile failed for arm64 sha3 amalgamated header:\n{}",
+            String::from_utf8_lossy(&out_s.stderr)
         );
     }
 }

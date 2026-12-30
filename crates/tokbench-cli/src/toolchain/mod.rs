@@ -292,7 +292,10 @@ pub fn c_isa_flags(arch: &str, requires: &[String], os: &str) -> Vec<String> {
                 "sme2" => exts.push("sme2"),
                 "crc32" => exts.push("crc"),
                 "aes" | "pmull" => exts.push("crypto"),
-                "sha3" => exts.push("sha3"),
+                "sha2" => exts.push("sha2"),
+                "sha3" | "sha512" => exts.push("sha3"),
+                "lse" => exts.push("lse"),
+                "rcpc" => exts.push("rcpc"),
                 _ => {}
             }
         }

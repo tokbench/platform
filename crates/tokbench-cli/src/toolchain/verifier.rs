@@ -646,14 +646,20 @@ fn smoke_compile_amalgamated(
     .map_err(|e| CliError::new(format!("write {}: {e}", shim_path.display())))?;
 
     // Compile portably (NO `-march=native` and NO `-mavx2` on x86_64) to verify runtime-dispatched
-    // `TOKBENCH_TARGET_ATTR` coverage; on arm64 pass optional ARMv8.2+ flags so `#if __ARM_FEATURE_*`
-    // branches are actually compiled and checked.
+    // `TOKBENCH_TARGET_ATTR` coverage; on arm64 pass optional ARMv8.2+ flags (or `-mcpu=native` on
+    // macOS) so `#if __ARM_FEATURE_*` branches are actually compiled and checked for collisions.
     let mut args = vec!["-std=c11".into(), "-O2".into(), "-c".into()];
     if cfg!(target_os = "windows") {
         args.push("-D_CRT_SECURE_NO_WARNINGS".into());
     }
+    let has_optional_arm64 = meta.arch == "arm64"
+        && meta.requires.iter().any(|r| r != "neon" && r != "none");
     if meta.arch == "arm64" {
-        args.extend(c_isa_flags(&meta.arch, &meta.requires, &hw.os));
+        if hw.os == "macos" && has_optional_arm64 {
+            args.push(native_cpu_flag().into());
+        } else {
+            args.extend(c_isa_flags(&meta.arch, &meta.requires, &hw.os));
+        }
     }
     args.extend([
         format!("-I{}", amalg_dir.display()),
@@ -663,14 +669,42 @@ fn smoke_compile_amalgamated(
     ]);
 
     let out = run_cc(cc, &args)?;
-    if out.status.success() {
-        Ok(None)
-    } else {
+    if !out.status.success() {
         let diag = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Ok(Some(vec![format!(
+        return Ok(Some(vec![format!(
             "Dual-copy portable single-header amalgamation compile failed:\n{diag}"
-        )]))
+        )]));
     }
+
+    // Also verify baseline portable ARMv8.0-A compilation (without optional extensions) so any
+    // missing `#if defined(__ARM_FEATURE_...)` guard is caught before merge.
+    if has_optional_arm64 {
+        let portable_obj = amalg_dir.join("smoke_tu_v8a.o");
+        let mut p_args = vec![
+            "-std=c11".into(),
+            "-O2".into(),
+            "-march=armv8-a".into(),
+            "-c".into(),
+        ];
+        if cfg!(target_os = "windows") {
+            p_args.push("-D_CRT_SECURE_NO_WARNINGS".into());
+        }
+        p_args.extend([
+            format!("-I{}", amalg_dir.display()),
+            shim_path.display().to_string(),
+            "-o".into(),
+            portable_obj.display().to_string(),
+        ]);
+        let p_out = run_cc(cc, &p_args)?;
+        if !p_out.status.success() {
+            let diag = String::from_utf8_lossy(&p_out.stderr).trim().to_string();
+            return Ok(Some(vec![format!(
+                "Baseline portable ARMv8.0-A single-header amalgamation compile failed:\n{diag}"
+            )]));
+        }
+    }
+
+    Ok(None)
 }
 
 fn run_llvm_mca(
