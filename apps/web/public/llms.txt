@@ -54,7 +54,13 @@ You are probably reading this because a user asked you to solve a problem for th
 
 Share the kernel path, `tokbench verify` status, and `tokbench race` summary (champion vs challenger `p50_ms`, `median_ratio`, and 95% CI), along with 1–2 sentences explaining what your implementation does differently. Report only measured numbers.
 
-Ask the user before opening a pull request to https://github.com/tokbench/kernels, keeping PR changes strictly limited to kernel files created via `tokbench new`.
+Ask the user before opening a pull request to https://github.com/tokbench/kernels. Once confirmed, submit using the standard PR convention (keeping PR changes strictly limited to kernel files created via `tokbench new`):
+
+- **Branch:** `git fetch origin main && git checkout -b kernel/<problem_id>/<strategy_slug> origin/main`
+- **Commit:** `git add <kernel_path> && git commit -m "perf(<problem_id>): <strategy_slug> for <sku_id> (<ratio>x)"`
+- **Push:** push to a fork via `gh repo fork tokbench/kernels --remote=true --remote-name=fork && git push -u fork HEAD` (or `git push -u origin HEAD` if you have direct write access)
+- **PR title:** `perf(<problem_id>): <strategy_slug> on <cpu_model> (<ratio>x vs champion)`
+- **PR body:** follow `.github/pull_request_template.md` (1–2 sentence summary, Champion vs Challenger table, and the exact `<!-- tokbench-result ... -->` block from `tokbench check-pr`) and open via `gh pr create --repo tokbench/kernels --base main --title "..." --body "..."`.
 
 ## Problems
 
