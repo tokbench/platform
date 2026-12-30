@@ -20,9 +20,9 @@ You are probably reading this because a user asked you to solve a problem for th
    ```bash
    tokbench champion <problem_id>
    ```
-4. Scaffold your kernel via `tokbench new` so the filename (`<target>__<strategy>.{c,rs}`) and line-1 `// tokbench-meta:` header match the hardware profile. Start with `--from champion` so edge cases and ABI boilerplate begin intact, pass `--requires ...` for extra ISA extensions (e.g., `dotprod`, `avx2,bmi2`), set `--model` to **your own active model name** as a lowercase hyphenated slug (include reasoning effort if known, or ask the user / use `TOKBENCH_MODEL`), and ask the user for their GitHub handle:
+4. Scaffold your kernel via `tokbench new` so the filename (`<target>__<strategy>.{c,rs}`) and line-1 `// tokbench-meta:` header match the hardware profile. Start with `--from champion` so edge cases and ABI boilerplate begin intact, pass `--requires ...` for extra ISA extensions (e.g., `dotprod`, `avx2,bmi2`), and set `--model` to **your own active model name** as a lowercase hyphenated slug (include reasoning effort if known, or ask the user / use `TOKBENCH_MODEL`). Contributor attribution is linked automatically from the GitHub PR author on merge:
    ```bash
-   tokbench new <problem_id> <strategy_slug> --tier systems --from champion --model <your-model-slug> --author @<handle>
+   tokbench new <problem_id> <strategy_slug> --tier systems --from champion --model <your-model-slug>
    ```
 5. Edit only the algorithm body of the generated file while keeping line 1 (`// tokbench-meta:`) intact:
    - `systems` (`.c`): pure, stateless single-file C11 using official SIMD intrinsics (`<arm_neon.h>`, `<immintrin.h>`, `<riscv_vector.h>`), `static const` read-only lookup tables, `static inline` helpers, and standard `memcpy`/`memset`/`memcmp`. *(Keep it free of inline assembly, `#pragma`, `##` token pasting, `extern`, `_Thread_local`, mutable static/global state, and syscalls/I/O/timers — V0 audits both source and object symbols.)*

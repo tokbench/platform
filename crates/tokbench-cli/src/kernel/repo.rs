@@ -197,16 +197,6 @@ impl KernelsRepo {
         Ok(files)
     }
 
-    pub fn git_user_name(&self) -> Option<String> {
-        let out = Command::new("git")
-            .args(["-C", &self.root.display().to_string(), "config", "user.name"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())?;
-        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        (!name.is_empty()).then_some(name)
-    }
-
     /// Returns git-tracked relative slash-separated paths when inside a git worktree,
     /// or `None` when not a git repository (e.g., extracted tarballs or temp test fixtures).
     pub fn git_tracked_files(&self) -> Option<HashSet<String>> {

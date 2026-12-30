@@ -69,13 +69,13 @@ html {
   }
 
   .cell {
-    min-width: 132px;
+    min-width: 148px;
     padding: 0 0 0 6px;
   }
 
   .cell > * {
     display: flex;
-    height: 66px;
+    height: 70px;
     flex-direction: column;
     justify-content: center;
     padding-inline: 14px;

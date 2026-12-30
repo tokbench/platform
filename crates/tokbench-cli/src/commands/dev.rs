@@ -24,7 +24,6 @@ pub struct NewKernelRequest<'a> {
     pub scope: Option<&'a str>,
     pub requires: Option<&'a str>,
     pub model: Option<&'a str>,
-    pub author: Option<&'a str>,
     pub from: Option<&'a str>,
     pub force: bool,
 }
@@ -72,14 +71,8 @@ pub fn run_new(
         .map(String::from)
         .or_else(|| std::env::var("TOKBENCH_MODEL").ok())
         .unwrap_or_else(|| "agent".into());
-    let author = req
-        .author
-        .map(String::from)
-        .or_else(|| std::env::var("TOKBENCH_AUTHOR").ok())
-        .or_else(|| repo.git_user_name())
-        .unwrap_or_else(|| "@local".into());
 
-    let meta = KernelMeta::from_hardware(hw, tier, scope, requires_override, model, author)?;
+    let meta = KernelMeta::from_hardware(hw, tier, scope, requires_override, model)?;
     let fname = canonical_filename(hw, tier, scope, req.strategy)?;
     let out_dir = pdir.join("kernels").join(tier.as_str());
     fs::create_dir_all(&out_dir)
@@ -371,7 +364,6 @@ struct PrResultEntry<'a> {
     tier: &'a str,
     path: &'a str,
     kernel: &'a str,
-    author: &'a str,
     model: &'a str,
     ms: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -419,7 +411,6 @@ fn format_pr_result_block(hw: &HardwareProfile, checks: &[PrKernelCheck]) -> Opt
                 tier: &c.verify.tier,
                 path: &c.path,
                 kernel: &c.verify.kernel,
-                author: &c.verify.meta.author,
                 model: &c.verify.meta.model,
                 ms: race.challenger_p50_ms,
                 baseline_ms,
@@ -589,8 +580,7 @@ mod tests {
             KernelTier::Systems,
             TargetScope::Sku,
             None,
-            "gemini-3".into(),
-            "@alice".into(),
+            "gemini-neon".into(),
         )
         .unwrap();
         let checks = vec![PrKernelCheck {

@@ -241,7 +241,7 @@ jobs:
           # 3. Full E2E Systems C loop: new -> verify --strict-meta -> race
           new_c, _ = run_json([
               "new", "utf8_validate", "ci_c_smoke",
-              "--tier", "systems", "--model", "ci-bot", "--author", "@tokbench-ci",
+              "--tier", "systems", "--model", "ci-bot",
           ])
           c_path = new_c["created"]
           ver_c, _ = run_json(["verify", "--strict-meta", c_path])
@@ -252,7 +252,7 @@ jobs:
           # 4. Full E2E Safe Rust loop: new -> verify --strict-meta -> race
           new_rs, _ = run_json([
               "new", "utf8_validate", "ci_rs_smoke",
-              "--tier", "safe", "--model", "ci-bot", "--author", "@tokbench-ci",
+              "--tier", "safe", "--model", "ci-bot",
           ])
           rs_path = new_rs["created"]
           ver_rs, _ = run_json(["verify", "--strict-meta", rs_path])

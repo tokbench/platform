@@ -41,9 +41,6 @@ enum Commands {
         /// Model name recorded in `// tokbench-meta:` (or env TOKBENCH_MODEL)
         #[arg(long)]
         model: Option<String>,
-        /// Author handle recorded in `// tokbench-meta:` (or env TOKBENCH_AUTHOR / git user.name)
-        #[arg(long)]
-        author: Option<String>,
         /// Seed initial code from `champion` or an existing file path instead of baseline/stub
         #[arg(long)]
         from: Option<String>,
@@ -201,7 +198,6 @@ pub fn dispatch() -> CliResult<()> {
             scope,
             requires,
             model,
-            author,
             from,
             force,
         } => {
@@ -217,7 +213,6 @@ pub fn dispatch() -> CliResult<()> {
                     scope: scope.as_deref(),
                     requires: requires.as_deref(),
                     model: model.as_deref(),
-                    author: author.as_deref(),
                     from: from.as_deref(),
                     force,
                 },

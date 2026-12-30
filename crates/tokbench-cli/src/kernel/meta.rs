@@ -88,7 +88,6 @@ pub struct KernelMeta {
     pub requires: Vec<String>,
     pub tier: String,
     pub model: String,
-    pub author: String,
     pub explicit_header: bool,
     pub has_arch_and_requires: bool,
 }
@@ -101,8 +100,8 @@ impl KernelMeta {
             self.requires.join(",")
         };
         format!(
-            "// tokbench-meta: target={} arch={} requires={} tier={} model={} author={}",
-            self.target, self.arch, req, self.tier, self.model, self.author
+            "// tokbench-meta: target={} arch={} requires={} tier={} model={}",
+            self.target, self.arch, req, self.tier, self.model
         )
     }
 
@@ -112,7 +111,6 @@ impl KernelMeta {
         scope: TargetScope,
         requires_override: Option<Vec<String>>,
         model: String,
-        author: String,
     ) -> CliResult<Self> {
         let target = scope.target_spec(hw);
         let arch = match (tier, scope) {
@@ -150,7 +148,6 @@ impl KernelMeta {
             requires,
             tier: tier.as_str().into(),
             model: sanitize_meta_token(&model, "unknown"),
-            author: sanitize_author(&author),
             explicit_header: true,
             has_arch_and_requires: true,
         })
@@ -195,11 +192,8 @@ impl KernelMeta {
         if strict && !self.has_arch_and_requires {
             errs.push("Metadata must declare both `arch=...` and `requires=...`".into());
         }
-        if self.model.is_empty() || self.model == "<your-model>" {
+        if self.model.is_empty() || self.model == "<your-model>" || self.model == "<your-model-slug>" {
             errs.push("Metadata `model` must be a concrete non-empty value".into());
-        }
-        if self.author.is_empty() || self.author == "@<handle>" || self.author == "@yourhandle" {
-            errs.push("Metadata `author` must be a real handle (e.g. `@yourhandle`)".into());
         }
         errs
     }
@@ -260,15 +254,6 @@ pub fn sanitize_meta_token(val: &str, fallback: &str) -> String {
         fallback.to_string()
     } else {
         trimmed.to_string()
-    }
-}
-
-pub fn sanitize_author(author: &str) -> String {
-    let a = sanitize_meta_token(author, "local");
-    if a.starts_with('@') || a == "tokbench" || a == "local" {
-        a
-    } else {
-        format!("@{a}")
     }
 }
 
@@ -360,7 +345,6 @@ pub fn parse_or_infer_meta(path: &Path, content: &str, tier: KernelTier) -> Kern
                 requires,
                 tier: kv.get("tier").cloned().unwrap_or_else(|| tier.as_str().into()),
                 model: kv.get("model").cloned().unwrap_or_else(|| "unknown".into()),
-                author: kv.get("author").cloned().unwrap_or_else(|| "unknown".into()),
                 explicit_header: true,
                 has_arch_and_requires: has_arch && has_req,
             };
@@ -382,7 +366,6 @@ pub fn parse_or_infer_meta(path: &Path, content: &str, tier: KernelTier) -> Kern
         requires,
         tier: tier.as_str().into(),
         model: "unknown".into(),
-        author: "tokbench".into(),
         explicit_header: false,
         has_arch_and_requires: false,
     }
@@ -498,19 +481,25 @@ mod tests {
             KernelTier::Systems,
             TargetScope::Sku,
             None,
-            "gemini-3".into(),
-            "k2zoo".into(),
+            "gemini-neon".into(),
         )
         .unwrap();
         let line = meta.format_header_line();
         assert!(line.starts_with("// tokbench-meta: "));
-        assert!(line.contains("author=@k2zoo"));
+        assert!(line.contains("model=gemini-neon"));
+        assert!(!line.contains("author="));
 
         let parsed = parse_or_infer_meta(Path::new("test.c"), &line, KernelTier::Systems);
         assert_eq!(parsed.target, meta.target);
         assert_eq!(parsed.arch, meta.arch);
         assert_eq!(parsed.requires, meta.requires);
+        assert_eq!(parsed.model, "gemini-neon");
         assert!(parsed.validate(KernelTier::Systems, true).is_empty());
+
+        // Legacy headers that still carry an `author=` token remain accepted cleanly.
+        let legacy = format!("{line} author=@legacy");
+        let parsed_legacy = parse_or_infer_meta(Path::new("test.c"), &legacy, KernelTier::Systems);
+        assert!(parsed_legacy.validate(KernelTier::Systems, true).is_empty());
     }
 
     #[test]
