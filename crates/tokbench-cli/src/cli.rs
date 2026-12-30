@@ -1,0 +1,278 @@
+use crate::commands::{dev, distribution, print_json};
+use crate::error::{CliError, CliResult};
+use crate::hardware::probe_hardware;
+use crate::kernel::repo::KernelsRepo;
+use clap::{Parser, Subcommand};
+use std::path::{Path, PathBuf};
+
+#[derive(Parser)]
+#[command(
+    name = "tokbench",
+    version,
+    about = "TokBench — AI-Native CPU Kernel Benchmark & Automated Verification CLI"
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    cmd: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Inspect native Silicon DNA (CPUID/sysctl/MIDR_EL1), caches, canonical ISA flags, and 4-level Target Inheritance Chain
+    Probe,
+
+    /// [Agent/Dev] Scaffold a new kernel with canonical filename, hardware-derived `// tokbench-meta:`, and starter code
+    New {
+        #[arg(long)]
+        kernels_dir: Option<PathBuf>,
+        /// Problem ID (e.g. utf8_validate, q4_gemv, lz4_block_decode, varint_decode, u32_intersect)
+        problem: String,
+        /// Short strategy slug (e.g. neon_unroll64, avx512_vbmi2, swar_fast)
+        strategy: String,
+        /// Kernel tier: `systems` (C11+SIMD) or `safe` (Safe Rust)
+        #[arg(long, default_value = "systems")]
+        tier: String,
+        /// Target scope: `sku`, `microarch`, `isa`, or `generic`
+        #[arg(long)]
+        scope: Option<String>,
+        /// Comma-separated required canonical ISA features (auto-detected if omitted)
+        #[arg(long)]
+        requires: Option<String>,
+        /// Model name recorded in `// tokbench-meta:` (or env TOKBENCH_MODEL)
+        #[arg(long)]
+        model: Option<String>,
+        /// Author handle recorded in `// tokbench-meta:` (or env TOKBENCH_AUTHOR / git user.name)
+        #[arg(long)]
+        author: Option<String>,
+        /// Seed initial code from `champion` or an existing file path instead of baseline/stub
+        #[arg(long)]
+        from: Option<String>,
+        /// Overwrite existing kernel file if it already exists
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// [Agent/Dev] Validate filename, `// tokbench-meta:`, ISA compatibility, V0 Guard-Page + ASan/UBSan (or Safe Rust), and V1 screening
+    Verify {
+        #[arg(long)]
+        kernels_dir: Option<PathBuf>,
+        /// Path to kernel source file (.c or .rs)
+        kernel: PathBuf,
+        /// Enforce strict v2 `// tokbench-meta:` (`sku:`/`microarch:`/`isa:`/`generic`, `arch=`, `requires=`)
+        #[arg(long)]
+        strict_meta: bool,
+    },
+
+    /// [Agent/Dev] Show the active champion kernel to beat for your exact CPU (via 4-level inheritance chain)
+    Champion {
+        #[arg(long)]
+        kernels_dir: Option<PathBuf>,
+        /// Problem ID
+        problem: String,
+        /// Tier filter: `systems` or `safe`
+        #[arg(long)]
+        tier: Option<String>,
+        /// Run live ABABAB tie-breaker if multiple kernels share the highest target specificity
+        #[arg(long)]
+        live: bool,
+    },
+
+    /// [Agent/Dev] Auto-compile C/Rust kernels and run interleaved 24-pair ABABAB head-to-head race (V2 proof)
+    Race {
+        #[arg(long)]
+        kernels_dir: Option<PathBuf>,
+        /// Challenger kernel path (.c/.rs) OR problem ID when passing `<problem> <challenger>`
+        first: String,
+        /// Challenger path when `first` is a problem ID (or legacy champion .dylib in 3-arg mode)
+        second: Option<PathBuf>,
+        /// Legacy challenger .dylib when passing `<problem> <champion.dylib> <challenger.dylib>`
+        third: Option<PathBuf>,
+        /// Explicit champion source or .dylib to race against (auto-selected for your CPU if omitted)
+        #[arg(long)]
+        champion: Option<PathBuf>,
+        /// Tier filter when auto-selecting champion (`systems` or `safe`)
+        #[arg(long)]
+        tier: Option<String>,
+    },
+
+    /// [Agent/Dev] Run full PR gate locally (path guard + strict verify + auto-champion ABABAB race)
+    CheckPr {
+        #[arg(long)]
+        kernels_dir: Option<PathBuf>,
+        /// Skip ABABAB benchmark race and only run path-guard + strict V0 verify
+        #[arg(long)]
+        skip_race: bool,
+    },
+
+    /// [End-User Track] Zero-compiler signed runner across all 5 Spec v1.0 problems + Peak Index
+    Run {
+        #[arg(long)]
+        manifest: PathBuf,
+        #[arg(long)]
+        pubkey: Option<PathBuf>,
+        #[arg(long)]
+        api: Option<String>,
+        #[arg(long, default_value = "systems")]
+        tier: String,
+    },
+
+    /// Generate an Ed25519 signing keypair for CI kernel artifact release
+    Keygen {
+        #[arg(long, default_value = "./keys")]
+        out: PathBuf,
+    },
+
+    /// Sign all .dylib/.so entries inside a release_manifest.json with Ed25519
+    SignManifest {
+        manifest: PathBuf,
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        kernels_dir: PathBuf,
+    },
+
+    /// [AI Agent Track] Lease next highest-headroom (or auto-split SKU) problem from Desk API
+    DeskNext {
+        #[arg(long, default_value = "http://127.0.0.1:3000")]
+        api: String,
+    },
+}
+
+pub fn dispatch() -> CliResult<()> {
+    let cli = Cli::parse();
+    match cli.cmd {
+        Commands::Probe => print_json(&probe_hardware()),
+        Commands::New {
+            kernels_dir,
+            problem,
+            strategy,
+            tier,
+            scope,
+            requires,
+            model,
+            author,
+            from,
+            force,
+        } => {
+            let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
+            let hw = probe_hardware();
+            let out = dev::run_new(
+                &repo,
+                &hw,
+                dev::NewKernelRequest {
+                    problem: &problem,
+                    strategy: &strategy,
+                    tier: &tier,
+                    scope: scope.as_deref(),
+                    requires: requires.as_deref(),
+                    model: model.as_deref(),
+                    author: author.as_deref(),
+                    from: from.as_deref(),
+                    force,
+                },
+            )?;
+            print_json(&out)
+        }
+        Commands::Verify {
+            kernels_dir,
+            kernel,
+            strict_meta,
+        } => {
+            let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
+            let hw = probe_hardware();
+            let out = dev::run_verify(&repo, &hw, &kernel, strict_meta)?;
+            print_json(&out)?;
+            if out.ok {
+                Ok(())
+            } else {
+                Err(CliError::new(format!(
+                    "verification failed at stage `{}` for `{}`",
+                    out.stage, out.kernel
+                )))
+            }
+        }
+        Commands::Champion {
+            kernels_dir,
+            problem,
+            tier,
+            live,
+        } => {
+            let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
+            let hw = probe_hardware();
+            let out = dev::run_champion(&repo, &hw, &problem, tier.as_deref(), live)?;
+            print_json(&out)
+        }
+        Commands::Race {
+            kernels_dir,
+            first,
+            second,
+            third,
+            champion,
+            tier,
+        } => {
+            let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
+            let hw = probe_hardware();
+            let out = match (second, third) {
+                (Some(champ), Some(chall)) => dev::run_race(
+                    &repo,
+                    &hw,
+                    Some(&first),
+                    &chall,
+                    champion.as_deref().or(Some(champ.as_path())),
+                    tier.as_deref(),
+                )?,
+                (Some(chall), None) => dev::run_race(
+                    &repo,
+                    &hw,
+                    Some(&first),
+                    &chall,
+                    champion.as_deref(),
+                    tier.as_deref(),
+                )?,
+                (None, None) => dev::run_race(
+                    &repo,
+                    &hw,
+                    None,
+                    Path::new(&first),
+                    champion.as_deref(),
+                    tier.as_deref(),
+                )?,
+                (None, Some(_)) => unreachable!(),
+            };
+            print_json(&out)
+        }
+        Commands::CheckPr {
+            kernels_dir,
+            skip_race,
+        } => {
+            let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
+            let hw = probe_hardware();
+            let out = dev::run_check_pr(&repo, &hw, skip_race)?;
+            print_json(&out)?;
+            if out.ok {
+                Ok(())
+            } else {
+                Err(CliError::new("PR check failed (see JSON report above)"))
+            }
+        }
+        Commands::Run {
+            manifest,
+            pubkey,
+            api,
+            tier,
+        } => {
+            let hw = probe_hardware();
+            distribution::run_end_user(&hw, &manifest, pubkey.as_deref(), api.as_deref(), &tier)
+        }
+        Commands::Keygen { out } => distribution::run_keygen(&out),
+        Commands::SignManifest {
+            manifest,
+            key,
+            kernels_dir,
+        } => distribution::run_sign_manifest(&manifest, &key, &kernels_dir),
+        Commands::DeskNext { api } => {
+            let hw = probe_hardware();
+            distribution::run_desk_next(&hw, &api)
+        }
+    }
+}

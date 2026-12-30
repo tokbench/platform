@@ -1,0 +1,505 @@
+use super::{
+    TempWorkDir, c_isa_flags, exe_suffix, find_c_compiler, find_program, find_rustc,
+    native_cpu_flag, run_cc, rust_staticlib_link_flags, staticlib_filename,
+};
+use crate::error::{CliError, CliResult};
+use crate::hardware::HardwareProfile;
+use crate::kernel::audit;
+use crate::kernel::meta::{KernelMeta, KernelTier, parse_or_infer_meta, validate_kernel_filename};
+use crate::kernel::repo::KernelsRepo;
+use rand::RngCore;
+use rand::rngs::OsRng;
+use serde::Serialize;
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+#[derive(Debug, Serialize)]
+pub struct VerifyOutput {
+    pub ok: bool,
+    pub problem: String,
+    pub tier: String,
+    pub kernel: String,
+    pub meta: KernelMeta,
+    pub stage: String,
+    pub rung: String,
+    pub v1: Option<String>,
+    pub warnings: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+fn fail_output(
+    problem: String,
+    tier: KernelTier,
+    kernel: String,
+    meta: KernelMeta,
+    stage: &str,
+    warnings: Vec<String>,
+    errors: Vec<String>,
+) -> VerifyOutput {
+    VerifyOutput {
+        ok: false,
+        problem,
+        tier: tier.as_str().into(),
+        kernel,
+        meta,
+        stage: stage.into(),
+        rung: "V0".into(),
+        v1: None,
+        warnings,
+        errors,
+    }
+}
+
+fn format_run_failure(label: &str, out: &std::process::Output) -> String {
+    let msg = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    )
+    .trim()
+    .to_string();
+    if msg.is_empty() {
+        format!("{label} exited with {}", out.status)
+    } else {
+        msg
+    }
+}
+
+pub fn verify_kernel(
+    repo: &KernelsRepo,
+    hw: &HardwareProfile,
+    kernel_path: &Path,
+    strict_meta: bool,
+) -> CliResult<VerifyOutput> {
+    let resolved = repo.resolve_input_path(kernel_path);
+    let (problem, tier) = repo.infer_problem_and_tier(&resolved)?;
+    let pdir = repo.problem_dir(&problem)?;
+    let verifier_c = repo.verifier_path(&problem)?;
+    let core_dir = repo.core_dir();
+    let kname = resolved
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown")
+        .to_string();
+
+    let src = fs::read_to_string(&resolved)
+        .map_err(|e| CliError::new(format!("read {}: {e}", resolved.display())))?;
+    let meta = parse_or_infer_meta(&resolved, &src, tier);
+
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+
+    if tier != KernelTier::Baseline {
+        if let Err(e) = validate_kernel_filename(&resolved, tier) {
+            errors.push(e.to_string());
+        }
+        let meta_errs = meta.validate(tier, strict_meta);
+        if strict_meta {
+            errors.extend(meta_errs);
+        } else {
+            warnings.extend(meta_errs);
+            if !meta.explicit_header {
+                warnings.push(
+                    "Legacy kernel missing `// tokbench-meta:` header (required for new PRs)".into(),
+                );
+            } else if !meta.has_arch_and_requires {
+                warnings.push(
+                    "Legacy `// tokbench-meta:` missing `arch=` and `requires=` (required for new PRs)"
+                        .into(),
+                );
+            }
+        }
+    }
+
+    if !hw.supports_arch(&meta.arch) {
+        errors.push(format!(
+            "Kernel targets `arch={}`, incompatible with host `arch={}`",
+            meta.arch, hw.arch
+        ));
+    }
+    if !hw.supports_all_requires(&meta.requires) {
+        let missing: Vec<String> = meta
+            .requires
+            .iter()
+            .filter(|r| !hw.has_feature(r))
+            .cloned()
+            .collect();
+        errors.push(format!(
+            "Kernel requires unsupported host ISA features: {}",
+            missing.join(",")
+        ));
+    }
+    if !errors.is_empty() {
+        return Ok(fail_output(
+            problem,
+            tier,
+            kname,
+            meta,
+            "metadata_audit",
+            warnings,
+            errors,
+        ));
+    }
+
+    let audit_errs = if tier == KernelTier::Safe {
+        audit::audit_rust(&src)
+    } else {
+        audit::audit_c(&src)
+    };
+    if !audit_errs.is_empty() {
+        return Ok(fail_output(
+            problem,
+            tier,
+            kname,
+            meta,
+            "static_audit",
+            warnings,
+            audit_errs,
+        ));
+    }
+
+    let cc = find_c_compiler()?;
+    let seed1 = format!("{:016x}", OsRng.next_u64());
+    let seed2 = format!("{:016x}", OsRng.next_u64());
+    let tmp = TempWorkDir::new("tb_verify")?;
+
+    if tier != KernelTier::Safe {
+        verify_c_kernel(
+            &cc,
+            &core_dir,
+            &pdir,
+            &verifier_c,
+            &resolved,
+            &problem,
+            tier,
+            &kname,
+            meta,
+            hw,
+            &tmp,
+            &seed1,
+            &seed2,
+            warnings,
+        )
+    } else {
+        verify_safe_rust_kernel(
+            repo,
+            &cc,
+            &core_dir,
+            &pdir,
+            &verifier_c,
+            &resolved,
+            &problem,
+            &kname,
+            meta,
+            &tmp,
+            &seed1,
+            &seed2,
+            warnings,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_c_kernel(
+    cc: &str,
+    core_dir: &Path,
+    pdir: &Path,
+    verifier_c: &Path,
+    resolved: &Path,
+    problem: &str,
+    tier: KernelTier,
+    kname: &str,
+    meta: KernelMeta,
+    hw: &HardwareProfile,
+    tmp: &TempWorkDir,
+    seed1: &str,
+    seed2: &str,
+    warnings: Vec<String>,
+) -> CliResult<VerifyOutput> {
+    let san_bin = tmp.path().join(format!("v_san{}", exe_suffix()));
+    let opt_bin = tmp.path().join(format!("v_opt{}", exe_suffix()));
+    let isa_flags = c_isa_flags(&meta.arch, &meta.requires, &hw.os);
+
+    // Stage 1: ASan + UBSan + Guard Page on POSIX; -O1 -g + hardware VirtualProtect Guard Page on Windows
+    let mut c1_args = vec!["-std=c11".into(), "-O1".into(), "-g".into(), native_cpu_flag().into()];
+    if cfg!(target_os = "windows") {
+        c1_args.push("-D_CRT_SECURE_NO_WARNINGS".into());
+    } else {
+        c1_args.extend([
+            "-fsanitize=address,undefined".into(),
+            "-fno-sanitize-recover=all".into(),
+            "-fno-omit-frame-pointer".into(),
+        ]);
+    }
+    c1_args.extend(isa_flags.clone());
+    c1_args.extend([
+        format!("-I{}", core_dir.display()),
+        format!("-I{}", pdir.display()),
+        verifier_c.display().to_string(),
+        resolved.display().to_string(),
+    ]);
+    if !cfg!(target_os = "windows") {
+        c1_args.push("-lm".into());
+    }
+    c1_args.extend(["-o".into(), san_bin.display().to_string()]);
+
+    let c1 = run_cc(cc, &c1_args)?;
+    if !c1.status.success() {
+        return Ok(fail_output(
+            problem.into(),
+            tier,
+            kname.into(),
+            meta,
+            "compile_san",
+            warnings,
+            vec![String::from_utf8_lossy(&c1.stderr).trim().to_string()],
+        ));
+    }
+    let r1 = Command::new(&san_bin)
+        .arg(seed1)
+        .output()
+        .map_err(|e| CliError::new(format!("run v_san: {e}")))?;
+    if !r1.status.success() {
+        return Ok(fail_output(
+            problem.into(),
+            tier,
+            kname.into(),
+            meta,
+            "run_san",
+            warnings,
+            vec![format_run_failure("v_san", &r1)],
+        ));
+    }
+
+    // Stage 2: -O3 + Guard Page + second blind seed
+    let mut c2_args = vec!["-std=c11".into(), "-O3".into(), native_cpu_flag().into()];
+    if cfg!(target_os = "windows") {
+        c2_args.push("-D_CRT_SECURE_NO_WARNINGS".into());
+    }
+    c2_args.extend(isa_flags.clone());
+    c2_args.extend([
+        format!("-I{}", core_dir.display()),
+        format!("-I{}", pdir.display()),
+        verifier_c.display().to_string(),
+        resolved.display().to_string(),
+    ]);
+    if !cfg!(target_os = "windows") {
+        c2_args.push("-lm".into());
+    }
+    c2_args.extend(["-o".into(), opt_bin.display().to_string()]);
+
+    let c2 = run_cc(cc, &c2_args)?;
+    if !c2.status.success() {
+        return Ok(fail_output(
+            problem.into(),
+            tier,
+            kname.into(),
+            meta,
+            "compile_opt",
+            warnings,
+            vec![String::from_utf8_lossy(&c2.stderr).trim().to_string()],
+        ));
+    }
+    let r2 = Command::new(&opt_bin)
+        .arg(seed2)
+        .output()
+        .map_err(|e| CliError::new(format!("run v_opt: {e}")))?;
+    if !r2.status.success() {
+        return Ok(fail_output(
+            problem.into(),
+            tier,
+            kname.into(),
+            meta,
+            "run_opt",
+            warnings,
+            vec![format_run_failure("v_opt", &r2)],
+        ));
+    }
+
+    let v1_note = run_llvm_mca(cc, core_dir, resolved, &isa_flags, tmp);
+    Ok(VerifyOutput {
+        ok: true,
+        problem: problem.into(),
+        tier: tier.as_str().into(),
+        kernel: kname.into(),
+        meta,
+        stage: "passed".into(),
+        rung: "V0".into(),
+        v1: Some(v1_note),
+        warnings,
+        errors: Vec::new(),
+    })
+}
+
+fn run_llvm_mca(
+    cc: &str,
+    core_dir: &Path,
+    resolved: &Path,
+    isa_flags: &[String],
+    tmp: &TempWorkDir,
+) -> String {
+    let fallback = "llvm-mca not installed (skipped locally)".to_string();
+    let Some(mca_bin) = find_program(&["llvm-mca"]) else {
+        return fallback;
+    };
+    let asm_s = tmp.path().join("k.s");
+    let mut s_args = vec!["-std=c11".into(), "-O3".into(), native_cpu_flag().into(), "-S".into()];
+    s_args.extend(isa_flags.iter().cloned());
+    s_args.extend([
+        format!("-I{}", core_dir.display()),
+        resolved.display().to_string(),
+        "-o".into(),
+        asm_s.display().to_string(),
+    ]);
+    if run_cc(cc, &s_args).map(|o| o.status.success()).unwrap_or(false) {
+        if let Ok(mca) = Command::new(&mca_bin).arg(&asm_s).output() {
+            if mca.status.success() {
+                for ln in String::from_utf8_lossy(&mca.stdout).lines() {
+                    if ln.contains("Block RThroughput") || ln.contains("IPC:") {
+                        return ln.trim().to_string();
+                    }
+                }
+            }
+        }
+    }
+    fallback
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_safe_rust_kernel(
+    repo: &KernelsRepo,
+    cc: &str,
+    core_dir: &Path,
+    pdir: &Path,
+    verifier_c: &Path,
+    resolved: &Path,
+    problem: &str,
+    kname: &str,
+    meta: KernelMeta,
+    tmp: &TempWorkDir,
+    seed1: &str,
+    seed2: &str,
+    warnings: Vec<String>,
+) -> CliResult<VerifyOutput> {
+    let rustc = find_rustc()?;
+    let bridge = repo.safe_bridge_path(problem);
+    let rlib = tmp.path().join("libpb_kernel.rlib");
+    let alib = tmp.path().join(staticlib_filename("pb_bridge"));
+    let vbin = tmp.path().join(format!("v_rs{}", exe_suffix()));
+
+    let rc1 = Command::new(&rustc)
+        .args([
+            "--edition=2024",
+            "--crate-name=pb_kernel",
+            "--crate-type=rlib",
+            "-C",
+            "opt-level=3",
+            "-C",
+            "target-cpu=native",
+            "-F",
+            "unsafe_code",
+        ])
+        .arg(resolved)
+        .arg("-o")
+        .arg(&rlib)
+        .output()
+        .map_err(|e| CliError::new(format!("spawn rustc: {e}")))?;
+    if !rc1.status.success() {
+        return Ok(fail_output(
+            problem.into(),
+            KernelTier::Safe,
+            kname.into(),
+            meta,
+            "rustc_safe_kernel",
+            warnings,
+            vec![String::from_utf8_lossy(&rc1.stderr).trim().to_string()],
+        ));
+    }
+
+    let rc2 = Command::new(&rustc)
+        .args([
+            "--edition=2024",
+            "--crate-name=pb_bridge",
+            "--crate-type=staticlib",
+            "-C",
+            "opt-level=3",
+            "-C",
+            "target-cpu=native",
+            "--extern",
+        ])
+        .arg(format!("pb_kernel={}", rlib.display()))
+        .arg(&bridge)
+        .arg("-o")
+        .arg(&alib)
+        .output()
+        .map_err(|e| CliError::new(format!("spawn rustc bridge: {e}")))?;
+    if !rc2.status.success() {
+        return Ok(fail_output(
+            problem.into(),
+            KernelTier::Safe,
+            kname.into(),
+            meta,
+            "rustc_bridge",
+            warnings,
+            vec![String::from_utf8_lossy(&rc2.stderr).trim().to_string()],
+        ));
+    }
+
+    let mut c3_args = vec!["-std=c11".into(), "-O2".into(), native_cpu_flag().into()];
+    if cfg!(target_os = "windows") {
+        c3_args.push("-D_CRT_SECURE_NO_WARNINGS".into());
+    }
+    c3_args.extend([
+        format!("-I{}", core_dir.display()),
+        format!("-I{}", pdir.display()),
+        verifier_c.display().to_string(),
+        alib.display().to_string(),
+    ]);
+    c3_args.extend(rust_staticlib_link_flags().iter().map(|s| (*s).to_string()));
+    c3_args.extend(["-o".into(), vbin.display().to_string()]);
+
+    let c3 = run_cc(cc, &c3_args)?;
+    if !c3.status.success() {
+        return Ok(fail_output(
+            problem.into(),
+            KernelTier::Safe,
+            kname.into(),
+            meta,
+            "link_verifier",
+            warnings,
+            vec![String::from_utf8_lossy(&c3.stderr).trim().to_string()],
+        ));
+    }
+
+    for sd in [seed1, seed2] {
+        let run = Command::new(&vbin)
+            .arg(sd)
+            .output()
+            .map_err(|e| CliError::new(format!("run v_rs: {e}")))?;
+        if !run.status.success() {
+            return Ok(fail_output(
+                problem.into(),
+                KernelTier::Safe,
+                kname.into(),
+                meta,
+                "run_verifier",
+                warnings,
+                vec![format_run_failure("v_rs", &run)],
+            ));
+        }
+    }
+
+    Ok(VerifyOutput {
+        ok: true,
+        problem: problem.into(),
+        tier: "safe".into(),
+        kernel: kname.into(),
+        meta,
+        stage: "passed".into(),
+        rung: "V0".into(),
+        v1: Some("rustc -F unsafe_code + guard_page".into()),
+        warnings,
+        errors: Vec::new(),
+    })
+}

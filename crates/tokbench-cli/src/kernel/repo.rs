@@ -1,0 +1,240 @@
+use super::meta::KernelTier;
+use crate::error::{CliError, CliResult};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Value object encapsulating a validated `tokbench-kernels` repository layout.
+#[derive(Debug, Clone)]
+pub struct KernelsRepo {
+    root: PathBuf,
+}
+
+impl KernelsRepo {
+    fn is_valid_root(p: &Path) -> bool {
+        p.join("core/tokbench_abi.h").is_file() && p.join("problems").is_dir()
+    }
+
+    pub fn discover(explicit: Option<&Path>) -> CliResult<Self> {
+        if let Some(p) = explicit {
+            if Self::is_valid_root(p) {
+                let root = p
+                    .canonicalize()
+                    .map_err(|e| CliError::new(format!("canonicalize {}: {e}", p.display())))?;
+                return Ok(Self { root });
+            }
+            return Err(CliError::new(format!(
+                "`{}` is not a valid tokbench-kernels repository (missing core/tokbench_abi.h or problems/)",
+                p.display()
+            )));
+        }
+
+        let cwd = std::env::current_dir().map_err(|e| CliError::new(format!("cwd failed: {e}")))?;
+        for anc in cwd.ancestors() {
+            if Self::is_valid_root(anc) {
+                return Ok(Self { root: anc.to_path_buf() });
+            }
+            let sibling = anc.join("tokbench-kernels");
+            if Self::is_valid_root(&sibling) {
+                return Ok(Self { root: sibling });
+            }
+        }
+        Err(CliError::new(
+            "could not locate tokbench-kernels directory; run inside tokbench-kernels or pass --kernels-dir",
+        ))
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn core_dir(&self) -> PathBuf {
+        self.root.join("core")
+    }
+
+    pub fn build_dir(&self) -> PathBuf {
+        self.root.join("build")
+    }
+
+    pub fn manifest_path(&self) -> PathBuf {
+        self.root.join("build/release_manifest.json")
+    }
+
+    pub fn safe_bridge_path(&self, problem: &str) -> PathBuf {
+        self.core_dir().join("safe_ffi").join(format!("{problem}_bridge.rs"))
+    }
+
+    pub fn problem_dir(&self, problem: &str) -> CliResult<PathBuf> {
+        let pdir = self.root.join("problems").join(problem);
+        if !pdir.join("spec.json").is_file() {
+            let avail = self.list_problems().join(", ");
+            return Err(CliError::new(format!(
+                "unknown problem `{problem}` (available: {avail})"
+            )));
+        }
+        Ok(pdir)
+    }
+
+    pub fn baseline_path(&self, problem: &str) -> CliResult<PathBuf> {
+        Ok(self.problem_dir(problem)?.join("kernels/baseline.c"))
+    }
+
+    pub fn verifier_path(&self, problem: &str) -> CliResult<PathBuf> {
+        Ok(self.problem_dir(problem)?.join("verifier.c"))
+    }
+
+    pub fn list_problems(&self) -> Vec<String> {
+        let mut probs = Vec::new();
+        if let Ok(entries) = fs::read_dir(self.root.join("problems")) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.join("spec.json").is_file() {
+                    if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                        probs.push(name.to_string());
+                    }
+                }
+            }
+        }
+        probs.sort();
+        probs
+    }
+
+    pub fn resolve_input_path(&self, p: &Path) -> PathBuf {
+        if p.is_file() {
+            p.to_path_buf()
+        } else {
+            self.root.join(p)
+        }
+    }
+
+    pub fn relative_slash(&self, abs: &Path) -> String {
+        let rel = abs.strip_prefix(&self.root).unwrap_or(abs);
+        rel.display().to_string().replace('\\', "/")
+    }
+
+    pub fn infer_problem_and_tier(&self, kernel_path: &Path) -> CliResult<(String, KernelTier)> {
+        let abs_kernel = kernel_path.canonicalize().map_err(|e| {
+            CliError::new(format!("kernel path `{}` not found: {e}", kernel_path.display()))
+        })?;
+        let rel = abs_kernel.strip_prefix(&self.root).map_err(|_| {
+            CliError::new(format!(
+                "kernel `{}` is outside kernels_dir `{}`",
+                abs_kernel.display(),
+                self.root.display()
+            ))
+        })?;
+        let comps: Vec<&str> = rel
+            .components()
+            .map(|c| c.as_os_str().to_str().unwrap_or(""))
+            .collect();
+        if comps.len() == 4
+            && comps[0] == "problems"
+            && comps[2] == "kernels"
+            && comps[3] == "baseline.c"
+        {
+            self.problem_dir(comps[1])?;
+            return Ok((comps[1].to_string(), KernelTier::Baseline));
+        }
+        if comps.len() == 5 && comps[0] == "problems" && comps[2] == "kernels" {
+            let tier = match comps[3] {
+                "systems" => KernelTier::Systems,
+                "safe" => KernelTier::Safe,
+                other => {
+                    return Err(CliError::new(format!(
+                        "kernel must live under `kernels/systems/` or `kernels/safe/`, found `{other}`"
+                    )));
+                }
+            };
+            self.problem_dir(comps[1])?;
+            return Ok((comps[1].to_string(), tier));
+        }
+        Err(CliError::new(format!(
+            "kernel path `{}` does not match `problems/<id>/kernels/{{systems,safe}}/<name>.{{c,rs}}`",
+            rel.display()
+        )))
+    }
+
+    pub fn list_kernel_files(
+        &self,
+        problem: &str,
+        tier_filter: Option<KernelTier>,
+    ) -> CliResult<Vec<(PathBuf, KernelTier)>> {
+        let pdir = self.problem_dir(problem)?;
+        let mut files = Vec::new();
+        let baseline = pdir.join("kernels/baseline.c");
+        if baseline.is_file() {
+            files.push((baseline, KernelTier::Baseline));
+        }
+        if matches!(tier_filter, None | Some(KernelTier::Systems)) {
+            files.extend(read_sorted_ext(&pdir.join("kernels/systems"), "c", KernelTier::Systems));
+        }
+        if matches!(tier_filter, None | Some(KernelTier::Safe)) {
+            files.extend(read_sorted_ext(&pdir.join("kernels/safe"), "rs", KernelTier::Safe));
+        }
+        Ok(files)
+    }
+
+    pub fn git_user_name(&self) -> Option<String> {
+        let out = Command::new("git")
+            .args(["-C", &self.root.display().to_string(), "config", "user.name"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// Returns dirty/untracked files, falling back to `origin/main...HEAD` diff when working tree is clean.
+    pub fn git_changed_files(&self) -> CliResult<Vec<String>> {
+        let st = Command::new("git")
+            .args(["-C", &self.root.display().to_string(), "status", "--porcelain"])
+            .output()
+            .map_err(|e| CliError::new(format!("git status: {e}")))?;
+        let mut changed = Vec::new();
+        for line in String::from_utf8_lossy(&st.stdout).lines() {
+            if line.len() < 4 {
+                continue;
+            }
+            let part = line[3..].trim();
+            let actual = part.rsplit(" -> ").next().unwrap_or(part).trim_matches('"');
+            if !actual.is_empty() {
+                changed.push(actual.to_string());
+            }
+        }
+        if changed.is_empty() {
+            if let Ok(d) = Command::new("git")
+                .args([
+                    "-C",
+                    &self.root.display().to_string(),
+                    "diff",
+                    "--name-only",
+                    "origin/main...HEAD",
+                ])
+                .output()
+            {
+                if d.status.success() {
+                    for line in String::from_utf8_lossy(&d.stdout).lines() {
+                        let s = line.trim();
+                        if !s.is_empty() {
+                            changed.push(s.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(changed)
+    }
+}
+
+fn read_sorted_ext(dir: &Path, ext: &str, tier: KernelTier) -> Vec<(PathBuf, KernelTier)> {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut list: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some(ext))
+        .collect();
+    list.sort();
+    list.into_iter().map(|p| (p, tier)).collect()
+}
