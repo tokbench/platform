@@ -1,6 +1,6 @@
 [package]
 name = "tokbench-cli"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 description = "TokBench — 2-Track Burst CPU Benchmark CLI (Zero-Compiler Signed Runner + AI Dev Verifier)"
 license = "MIT OR Apache-2.0"

@@ -89,7 +89,7 @@ pub fn run_new(
         )));
     }
 
-    let (champion, _) = resolve_champion(repo, hw, req.problem, Some(tier), None, false)?;
+    let (champion, _) = resolve_champion(repo, hw, req.problem, Some(tier), None, false, None)?;
 
     let (content, seeded_from) = match req.from {
         Some("champion") => {
@@ -166,8 +166,16 @@ pub fn run_verify(
     kernel_path: &Path,
     strict_meta: bool,
     skip_incompatible_arch: bool,
+    timeout_secs: Option<u64>,
 ) -> CliResult<VerifyOutput> {
-    verify_kernel(repo, hw, kernel_path, strict_meta, skip_incompatible_arch)
+    verify_kernel(
+        repo,
+        hw,
+        kernel_path,
+        strict_meta,
+        skip_incompatible_arch,
+        timeout_secs,
+    )
 }
 
 pub fn run_verify_batch(
@@ -176,6 +184,7 @@ pub fn run_verify_batch(
     kernel_paths: &[PathBuf],
     strict_meta: bool,
     skip_incompatible_arch: bool,
+    timeout_secs: Option<u64>,
 ) -> CliResult<VerifyBatchOutput> {
     let targets: Vec<PathBuf> = if kernel_paths.is_empty() {
         let mut all = Vec::new();
@@ -195,7 +204,14 @@ pub fn run_verify_batch(
     let mut failed = 0usize;
 
     for kp in &targets {
-        let res = verify_kernel(repo, hw, kp, strict_meta, skip_incompatible_arch)?;
+        let res = verify_kernel(
+            repo,
+            hw,
+            kp,
+            strict_meta,
+            skip_incompatible_arch,
+            timeout_secs,
+        )?;
         let tag = if res.skipped {
             skipped += 1;
             "SKIP"
@@ -240,12 +256,14 @@ pub fn run_champion(
     problem: &str,
     tier_opt: Option<&str>,
     live: bool,
+    timeout_secs: Option<u64>,
 ) -> CliResult<ChampionOutput> {
     let tier = match tier_opt {
         Some(t) => Some(KernelTier::parse(t)?),
         None => Some(KernelTier::Systems),
     };
-    let (champion, all_compatible) = resolve_champion(repo, hw, problem, tier, None, live)?;
+    let (champion, all_compatible) =
+        resolve_champion(repo, hw, problem, tier, None, live, timeout_secs)?;
     Ok(ChampionOutput {
         problem: problem.to_string(),
         cpu_model: hw.cpu_model.clone(),
@@ -265,6 +283,7 @@ pub fn run_race(
     challenger_path: &Path,
     champion_opt: Option<&Path>,
     tier_opt: Option<&str>,
+    timeout_secs: Option<u64>,
 ) -> CliResult<RaceOutput> {
     let resolved_challenger = repo.resolve_input_path(challenger_path);
     let (problem, inferred_tier) = match problem_opt {
@@ -298,12 +317,20 @@ pub fn run_race(
                 tier_filter,
                 Some(&resolved_challenger),
                 false,
+                timeout_secs,
             )?;
             (repo.root().join(&champ.path), champ.path)
         }
     };
 
-    let raw = run_race_raw(repo, hw, &problem, &champion_path, &resolved_challenger)?;
+    let raw = run_race_raw(
+        repo,
+        hw,
+        &problem,
+        &champion_path,
+        &resolved_challenger,
+        timeout_secs,
+    )?;
     let chall_label = repo.relative_slash(&resolved_challenger);
 
     Ok(RaceOutput {
@@ -420,6 +447,7 @@ pub fn run_check_pr(
     repo: &KernelsRepo,
     hw: &HardwareProfile,
     skip_race: bool,
+    timeout_secs: Option<u64>,
 ) -> CliResult<CheckPrOutput> {
     let changed = repo.git_changed_files()?;
     if changed.is_empty() {
@@ -447,10 +475,10 @@ pub fn run_check_pr(
     let mut checks = Vec::new();
     let mut all_ok = path_guard_errors.is_empty();
     for (rel, full) in kernel_paths {
-        let v = verify_kernel(repo, hw, &full, true, false)?;
+        let v = verify_kernel(repo, hw, &full, true, false, timeout_secs)?;
         let mut r_opt = None;
         if v.ok && !skip_race {
-            let r = run_race(repo, hw, Some(&v.problem), &full, None, None)?;
+            let r = run_race(repo, hw, Some(&v.problem), &full, None, None, timeout_secs)?;
             if !r.promoted {
                 all_ok = false;
             }

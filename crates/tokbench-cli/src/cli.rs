@@ -67,6 +67,9 @@ enum Commands {
         /// Static-audit and skip host execution when kernel `arch=` or `requires=` is incompatible with this host
         #[arg(long)]
         skip_incompatible_arch: bool,
+        /// Per-binary execution timeout in seconds (default: 60s ASan / 30s opt & Rust; 0 = unlimited; env: TOKBENCH_TIMEOUT_SECS)
+        #[arg(long)]
+        timeout_secs: Option<u64>,
     },
 
     /// [Agent/Dev] Show the active champion kernel to beat for your exact CPU (via 4-level inheritance chain)
@@ -81,6 +84,9 @@ enum Commands {
         /// Run live ABABAB tie-breaker if multiple kernels share the highest target specificity
         #[arg(long)]
         live: bool,
+        /// Per-race execution timeout in seconds when `--live` runs (default: 120s; 0 = unlimited; env: TOKBENCH_TIMEOUT_SECS)
+        #[arg(long)]
+        timeout_secs: Option<u64>,
     },
 
     /// [Agent/Dev] Auto-compile C/Rust kernels and run interleaved 24-pair ABABAB head-to-head race (V2 proof)
@@ -99,6 +105,9 @@ enum Commands {
         /// Tier filter when auto-selecting champion (`systems` or `safe`)
         #[arg(long)]
         tier: Option<String>,
+        /// Execution timeout in seconds for `race_runner` (default: 120s; 0 = unlimited; env: TOKBENCH_TIMEOUT_SECS)
+        #[arg(long)]
+        timeout_secs: Option<u64>,
     },
 
     /// [Agent/Dev] Run full PR gate locally (path guard + strict verify + auto-champion ABABAB race)
@@ -108,6 +117,9 @@ enum Commands {
         /// Skip ABABAB benchmark race and only run path-guard + strict V0 verify
         #[arg(long)]
         skip_race: bool,
+        /// Per-stage execution timeout in seconds (default: 60s ASan / 30s opt / 120s race; 0 = unlimited; env: TOKBENCH_TIMEOUT_SECS)
+        #[arg(long)]
+        timeout_secs: Option<u64>,
     },
 
     /// [End-User Track] Zero-compiler signed runner across all 5 Spec v1.0 problems + Peak Index
@@ -185,6 +197,7 @@ pub fn dispatch() -> CliResult<()> {
             all,
             strict_meta,
             skip_incompatible_arch,
+            timeout_secs,
         } => {
             if all && !kernels.is_empty() {
                 return Err(CliError::new(
@@ -200,6 +213,7 @@ pub fn dispatch() -> CliResult<()> {
                     &kernels[0],
                     strict_meta,
                     skip_incompatible_arch,
+                    timeout_secs,
                 )?;
                 print_json(&out)?;
                 if out.ok {
@@ -217,6 +231,7 @@ pub fn dispatch() -> CliResult<()> {
                     &kernels,
                     strict_meta,
                     skip_incompatible_arch,
+                    timeout_secs,
                 )?;
                 print_json(&out)?;
                 if out.ok {
@@ -234,10 +249,11 @@ pub fn dispatch() -> CliResult<()> {
             problem,
             tier,
             live,
+            timeout_secs,
         } => {
             let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
             let hw = probe_hardware();
-            let out = dev::run_champion(&repo, &hw, &problem, tier.as_deref(), live)?;
+            let out = dev::run_champion(&repo, &hw, &problem, tier.as_deref(), live, timeout_secs)?;
             print_json(&out)
         }
         Commands::Race {
@@ -247,6 +263,7 @@ pub fn dispatch() -> CliResult<()> {
             third,
             champion,
             tier,
+            timeout_secs,
         } => {
             let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
             let hw = probe_hardware();
@@ -258,6 +275,7 @@ pub fn dispatch() -> CliResult<()> {
                     &chall,
                     champion.as_deref().or(Some(champ.as_path())),
                     tier.as_deref(),
+                    timeout_secs,
                 )?,
                 (Some(chall), None) => dev::run_race(
                     &repo,
@@ -266,6 +284,7 @@ pub fn dispatch() -> CliResult<()> {
                     &chall,
                     champion.as_deref(),
                     tier.as_deref(),
+                    timeout_secs,
                 )?,
                 (None, None) => dev::run_race(
                     &repo,
@@ -274,6 +293,7 @@ pub fn dispatch() -> CliResult<()> {
                     Path::new(&first),
                     champion.as_deref(),
                     tier.as_deref(),
+                    timeout_secs,
                 )?,
                 (None, Some(_)) => unreachable!(),
             };
@@ -282,10 +302,11 @@ pub fn dispatch() -> CliResult<()> {
         Commands::CheckPr {
             kernels_dir,
             skip_race,
+            timeout_secs,
         } => {
             let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
             let hw = probe_hardware();
-            let out = dev::run_check_pr(&repo, &hw, skip_race)?;
+            let out = dev::run_check_pr(&repo, &hw, skip_race, timeout_secs)?;
             print_json(&out)?;
             if out.ok {
                 Ok(())

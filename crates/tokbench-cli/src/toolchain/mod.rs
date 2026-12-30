@@ -8,9 +8,116 @@ use crate::kernel::repo::KernelsRepo;
 use rand::RngCore;
 use rand::rngs::OsRng;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const DEFAULT_VERIFY_SAN_TIMEOUT_SECS: u64 = 60;
+pub const DEFAULT_VERIFY_OPT_TIMEOUT_SECS: u64 = 30;
+pub const DEFAULT_RACE_TIMEOUT_SECS: u64 = 120;
+
+/// Resolves an execution timeout from CLI `--timeout-secs`, fallback env `TOKBENCH_TIMEOUT_SECS`,
+/// or a command-specific default. Passing `0` disables the timeout (`None`).
+pub fn resolve_timeout(override_secs: Option<u64>, default_secs: u64) -> Option<Duration> {
+    let secs = override_secs
+        .or_else(|| {
+            std::env::var("TOKBENCH_TIMEOUT_SECS")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+        })
+        .unwrap_or(default_secs);
+    if secs == 0 {
+        None
+    } else {
+        Some(Duration::from_secs(secs))
+    }
+}
+
+pub enum TimedRunResult {
+    Completed(Output),
+    TimedOut {
+        timeout: Duration,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+    },
+}
+
+/// Spawns `cmd` with piped stdout/stderr drained on background threads and kills the child
+/// cleanly if it exceeds `timeout`.
+pub fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Option<Duration>,
+) -> CliResult<TimedRunResult> {
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| CliError::new(format!("failed to spawn child process: {e}")))?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = stdout_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = stderr_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let status_opt = match timeout {
+        None => Some(
+            child
+                .wait()
+                .map_err(|e| CliError::new(format!("wait child process failed: {e}")))?,
+        ),
+        Some(limit) => {
+            let start = Instant::now();
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break Some(status),
+                    Ok(None) => {
+                        if start.elapsed() >= limit {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break None;
+                        }
+                        std::thread::sleep(Duration::from_millis(15));
+                    }
+                    Err(e) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(CliError::new(format!("poll child process failed: {e}")));
+                    }
+                }
+            }
+        }
+    };
+
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+
+    match status_opt {
+        Some(status) => Ok(TimedRunResult::Completed(Output {
+            status,
+            stdout,
+            stderr,
+        })),
+        None => Ok(TimedRunResult::TimedOut {
+            timeout: timeout.unwrap_or_default(),
+            stdout,
+            stderr,
+        }),
+    }
+}
 
 /// RAII temporary working directory cleaned up automatically on drop.
 pub struct TempWorkDir(PathBuf);
@@ -310,6 +417,39 @@ mod tests {
         assert_eq!(
             c_isa_flags("x86_64", &req, "linux"),
             vec!["-mavx512f", "-mavx512bw", "-mavx512vbmi2"]
+        );
+    }
+
+    #[test]
+    fn resolve_timeout_handles_override_default_and_zero() {
+        assert_eq!(resolve_timeout(Some(15), 60), Some(Duration::from_secs(15)));
+        assert_eq!(resolve_timeout(Some(0), 60), None);
+        if std::env::var("TOKBENCH_TIMEOUT_SECS").is_err() {
+            assert_eq!(resolve_timeout(None, 42), Some(Duration::from_secs(42)));
+        }
+    }
+
+    #[test]
+    fn run_command_with_timeout_kills_hanging_child() {
+        let mut cmd = if cfg!(target_os = "windows") {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "ping -n 8 127.0.0.1 >nul"]);
+            c
+        } else {
+            let mut c = Command::new("sleep");
+            c.arg("5");
+            c
+        };
+        let start = Instant::now();
+        let res = run_command_with_timeout(&mut cmd, Some(Duration::from_millis(200))).unwrap();
+        assert!(
+            matches!(res, TimedRunResult::TimedOut { .. }),
+            "expected TimedOut for hanging process"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "timeout kill took too long: {:?}",
+            start.elapsed()
         );
     }
 }

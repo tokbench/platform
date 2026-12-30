@@ -1,5 +1,6 @@
 use super::{
-    TempWorkDir, build_shared_lib, exe_suffix, find_c_compiler, native_cpu_flag, run_cc,
+    DEFAULT_RACE_TIMEOUT_SECS, TempWorkDir, TimedRunResult, build_shared_lib, exe_suffix,
+    find_c_compiler, native_cpu_flag, resolve_timeout, run_cc, run_command_with_timeout,
     shared_lib_ext,
 };
 use crate::error::{CliError, CliResult};
@@ -149,18 +150,31 @@ pub fn run_race_raw(
     problem: &str,
     champion_input: &Path,
     challenger_input: &Path,
+    timeout_secs: Option<u64>,
 ) -> CliResult<RaceRunnerRaw> {
     let runner = ensure_race_runner(repo)?;
     let tmp = TempWorkDir::new("tb_race")?;
     let lib_a = prepare_lib(repo, problem, champion_input, hw, tmp.path(), "champ")?;
     let lib_b = prepare_lib(repo, problem, challenger_input, hw, tmp.path(), "chall")?;
 
-    let out = Command::new(&runner)
-        .arg(problem)
-        .arg(&lib_a)
-        .arg(&lib_b)
-        .output()
-        .map_err(|e| CliError::new(format!("exec race_runner: {e}")))?;
+    let timeout = resolve_timeout(timeout_secs, DEFAULT_RACE_TIMEOUT_SECS);
+    let mut cmd = Command::new(&runner);
+    cmd.arg(problem).arg(&lib_a).arg(&lib_b);
+    let out = match run_command_with_timeout(&mut cmd, timeout)? {
+        TimedRunResult::Completed(o) => o,
+        TimedRunResult::TimedOut {
+            timeout,
+            stdout,
+            stderr,
+        } => {
+            return Err(CliError::new(format!(
+                "race_runner timed out after {}s (likely infinite loop in kernel; process killed; override with `--timeout-secs <N>` or `TOKBENCH_TIMEOUT_SECS`)\n{}{}",
+                timeout.as_secs(),
+                String::from_utf8_lossy(&stderr),
+                String::from_utf8_lossy(&stdout)
+            )));
+        }
+    };
     if !out.status.success() {
         return Err(CliError::new(format!(
             "race_runner failed:\n{}{}",
@@ -181,6 +195,7 @@ pub fn resolve_champion(
     tier_filter: Option<KernelTier>,
     exclude_path: Option<&Path>,
     force_live: bool,
+    timeout_secs: Option<u64>,
 ) -> CliResult<(CandidateKernel, Vec<CandidateKernel>)> {
     let candidates = discover_compatible(repo, problem, tier_filter, hw, exclude_path)?;
     match pick_or_tie(&candidates, force_live)? {
@@ -190,7 +205,7 @@ pub fn resolve_champion(
             for contender in tied.iter().skip(1) {
                 let a = repo.root().join(&best.path);
                 let b = repo.root().join(&contender.path);
-                if let Ok(res) = run_race_raw(repo, hw, problem, &a, &b) {
+                if let Ok(res) = run_race_raw(repo, hw, problem, &a, &b, timeout_secs) {
                     if res.median_ratio > 1.0 {
                         best = contender.clone();
                     }

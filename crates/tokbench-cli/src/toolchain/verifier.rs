@@ -1,6 +1,8 @@
 use super::{
-    TempWorkDir, c_isa_flags, exe_suffix, find_c_compiler, find_program, find_rustc,
-    native_cpu_flag, run_cc, rust_staticlib_link_flags, staticlib_filename,
+    DEFAULT_VERIFY_OPT_TIMEOUT_SECS, DEFAULT_VERIFY_SAN_TIMEOUT_SECS, TempWorkDir, TimedRunResult,
+    c_isa_flags, exe_suffix, find_c_compiler, find_program, find_rustc, native_cpu_flag,
+    resolve_timeout, run_cc, run_command_with_timeout, rust_staticlib_link_flags,
+    staticlib_filename,
 };
 use crate::error::{CliError, CliResult};
 use crate::hardware::HardwareProfile;
@@ -68,12 +70,37 @@ fn format_run_failure(label: &str, out: &std::process::Output) -> String {
     }
 }
 
+fn format_timeout_failure(
+    label: &str,
+    timeout: std::time::Duration,
+    stderr: &[u8],
+    stdout: &[u8],
+) -> String {
+    let mut msg = format!(
+        "{label} timed out after {}s (likely infinite loop in kernel; process killed; override with `--timeout-secs <N>` or `TOKBENCH_TIMEOUT_SECS`)",
+        timeout.as_secs()
+    );
+    let tail = format!(
+        "{}{}",
+        String::from_utf8_lossy(stderr),
+        String::from_utf8_lossy(stdout)
+    )
+    .trim()
+    .to_string();
+    if !tail.is_empty() {
+        msg.push_str("\npartial output:\n");
+        msg.push_str(&tail);
+    }
+    msg
+}
+
 pub fn verify_kernel(
     repo: &KernelsRepo,
     hw: &HardwareProfile,
     kernel_path: &Path,
     strict_meta: bool,
     skip_incompatible_arch: bool,
+    timeout_secs: Option<u64>,
 ) -> CliResult<VerifyOutput> {
     let resolved = repo.resolve_input_path(kernel_path);
     let (problem, tier) = repo.infer_problem_and_tier(&resolved)?;
@@ -214,6 +241,7 @@ pub fn verify_kernel(
             &seed1,
             &seed2,
             warnings,
+            timeout_secs,
         )
     } else {
         verify_safe_rust_kernel(
@@ -230,6 +258,7 @@ pub fn verify_kernel(
             &seed1,
             &seed2,
             warnings,
+            timeout_secs,
         )
     }
 }
@@ -250,6 +279,7 @@ fn verify_c_kernel(
     seed1: &str,
     seed2: &str,
     warnings: Vec<String>,
+    timeout_secs: Option<u64>,
 ) -> CliResult<VerifyOutput> {
     let san_bin = tmp.path().join(format!("v_san{}", exe_suffix()));
     let opt_bin = tmp.path().join(format!("v_opt{}", exe_suffix()));
@@ -304,20 +334,37 @@ fn verify_c_kernel(
             vec![String::from_utf8_lossy(&c1.stderr).trim().to_string()],
         ));
     }
-    let r1 = Command::new(&san_bin)
-        .arg(seed1)
-        .output()
-        .map_err(|e| CliError::new(format!("run v_san: {e}")))?;
-    if !r1.status.success() {
-        return Ok(fail_output(
-            problem.into(),
-            tier,
-            kname.into(),
-            meta,
-            "run_san",
-            warnings,
-            vec![format_run_failure("v_san", &r1)],
-        ));
+    let san_timeout = resolve_timeout(timeout_secs, DEFAULT_VERIFY_SAN_TIMEOUT_SECS);
+    let mut cmd1 = Command::new(&san_bin);
+    cmd1.arg(seed1);
+    match run_command_with_timeout(&mut cmd1, san_timeout)? {
+        TimedRunResult::TimedOut {
+            timeout,
+            stdout,
+            stderr,
+        } => {
+            return Ok(fail_output(
+                problem.into(),
+                tier,
+                kname.into(),
+                meta,
+                "timeout_san",
+                warnings,
+                vec![format_timeout_failure("v_san", timeout, &stderr, &stdout)],
+            ));
+        }
+        TimedRunResult::Completed(r1) if !r1.status.success() => {
+            return Ok(fail_output(
+                problem.into(),
+                tier,
+                kname.into(),
+                meta,
+                "run_san",
+                warnings,
+                vec![format_run_failure("v_san", &r1)],
+            ));
+        }
+        TimedRunResult::Completed(_) => {}
     }
 
     // Stage 2: -O3 + Guard Page + second blind seed
@@ -349,20 +396,37 @@ fn verify_c_kernel(
             vec![String::from_utf8_lossy(&c2.stderr).trim().to_string()],
         ));
     }
-    let r2 = Command::new(&opt_bin)
-        .arg(seed2)
-        .output()
-        .map_err(|e| CliError::new(format!("run v_opt: {e}")))?;
-    if !r2.status.success() {
-        return Ok(fail_output(
-            problem.into(),
-            tier,
-            kname.into(),
-            meta,
-            "run_opt",
-            warnings,
-            vec![format_run_failure("v_opt", &r2)],
-        ));
+    let opt_timeout = resolve_timeout(timeout_secs, DEFAULT_VERIFY_OPT_TIMEOUT_SECS);
+    let mut cmd2 = Command::new(&opt_bin);
+    cmd2.arg(seed2);
+    match run_command_with_timeout(&mut cmd2, opt_timeout)? {
+        TimedRunResult::TimedOut {
+            timeout,
+            stdout,
+            stderr,
+        } => {
+            return Ok(fail_output(
+                problem.into(),
+                tier,
+                kname.into(),
+                meta,
+                "timeout_opt",
+                warnings,
+                vec![format_timeout_failure("v_opt", timeout, &stderr, &stdout)],
+            ));
+        }
+        TimedRunResult::Completed(r2) if !r2.status.success() => {
+            return Ok(fail_output(
+                problem.into(),
+                tier,
+                kname.into(),
+                meta,
+                "run_opt",
+                warnings,
+                vec![format_run_failure("v_opt", &r2)],
+            ));
+        }
+        TimedRunResult::Completed(_) => {}
     }
 
     let v1_note = run_llvm_mca(cc, core_dir, resolved, &isa_flags, tmp);
@@ -556,6 +620,7 @@ fn verify_safe_rust_kernel(
     seed1: &str,
     seed2: &str,
     warnings: Vec<String>,
+    timeout_secs: Option<u64>,
 ) -> CliResult<VerifyOutput> {
     let rustc = find_rustc()?;
     let bridge = repo.safe_bridge_path(problem);
@@ -647,21 +712,38 @@ fn verify_safe_rust_kernel(
         ));
     }
 
+    let rs_timeout = resolve_timeout(timeout_secs, DEFAULT_VERIFY_OPT_TIMEOUT_SECS);
     for sd in [seed1, seed2] {
-        let run = Command::new(&vbin)
-            .arg(sd)
-            .output()
-            .map_err(|e| CliError::new(format!("run v_rs: {e}")))?;
-        if !run.status.success() {
-            return Ok(fail_output(
-                problem.into(),
-                KernelTier::Safe,
-                kname.into(),
-                meta,
-                "run_verifier",
-                warnings,
-                vec![format_run_failure("v_rs", &run)],
-            ));
+        let mut cmd = Command::new(&vbin);
+        cmd.arg(sd);
+        match run_command_with_timeout(&mut cmd, rs_timeout)? {
+            TimedRunResult::TimedOut {
+                timeout,
+                stdout,
+                stderr,
+            } => {
+                return Ok(fail_output(
+                    problem.into(),
+                    KernelTier::Safe,
+                    kname.into(),
+                    meta,
+                    "timeout_verifier",
+                    warnings,
+                    vec![format_timeout_failure("v_rs", timeout, &stderr, &stdout)],
+                ));
+            }
+            TimedRunResult::Completed(run) if !run.status.success() => {
+                return Ok(fail_output(
+                    problem.into(),
+                    KernelTier::Safe,
+                    kname.into(),
+                    meta,
+                    "run_verifier",
+                    warnings,
+                    vec![format_run_failure("v_rs", &run)],
+                ));
+            }
+            TimedRunResult::Completed(_) => {}
         }
     }
 
@@ -733,11 +815,11 @@ mod tests {
         let hw = mock_arm64_hw();
 
         // Without skip flag -> fails at metadata_audit
-        let fail = verify_kernel(&repo, &hw, &kpath, true, false).unwrap();
+        let fail = verify_kernel(&repo, &hw, &kpath, true, false, None).unwrap();
         assert!(!fail.ok && !fail.skipped && fail.stage == "metadata_audit");
 
         // With skip flag -> static-audits and passes as skipped
-        let skip = verify_kernel(&repo, &hw, &kpath, true, true).unwrap();
+        let skip = verify_kernel(&repo, &hw, &kpath, true, true, None).unwrap();
         assert!(skip.ok && skip.skipped && skip.stage == "skipped_incompatible_arch");
         assert!(!skip.warnings.is_empty());
     }
@@ -747,12 +829,12 @@ mod tests {
         let bad_c = "// tokbench-meta: target=isa:x86_avx2 arch=x86_64 requires=avx2 tier=systems model=test author=@ci\nint bad(void) { return system(\"id\"); }\n";
         let (_tmp1, repo1, kpath1) = setup_mock_repo("x86_avx2__bad_syscall.c", bad_c);
         let hw = mock_arm64_hw();
-        let r1 = verify_kernel(&repo1, &hw, &kpath1, true, true).unwrap();
+        let r1 = verify_kernel(&repo1, &hw, &kpath1, true, true, None).unwrap();
         assert!(!r1.ok && !r1.skipped && r1.stage == "static_audit");
 
         let bad_meta = "// missing header\nint f(void) { return 0; }\n";
         let (_tmp2, repo2, kpath2) = setup_mock_repo("x86_avx2__no_meta.c", bad_meta);
-        let r2 = verify_kernel(&repo2, &hw, &kpath2, true, true).unwrap();
+        let r2 = verify_kernel(&repo2, &hw, &kpath2, true, true, None).unwrap();
         assert!(!r2.ok && !r2.skipped && r2.stage == "metadata_audit");
     }
 
@@ -772,10 +854,38 @@ int pb_utf8_validate(const uint8_t *src, size_t len) {
 "#;
         let (_tmp, repo, kpath) = setup_mock_repo("generic__sneaky_global.c", sneaky_c);
         let hw = crate::hardware::probe_hardware();
-        let res = verify_kernel(&repo, &hw, &kpath, true, false).unwrap();
+        let res = verify_kernel(&repo, &hw, &kpath, true, false, None).unwrap();
         assert!(
             !res.ok && res.stage == "symbol_audit",
             "expected symbol_audit failure, got: {res:?}"
+        );
+    }
+
+    #[test]
+    fn verify_kernel_kills_infinite_loop_on_timeout() {
+        if find_c_compiler().is_err() {
+            return;
+        }
+        let loop_c = r#"// tokbench-meta: target=generic arch=any requires=none tier=systems model=test author=@ci
+#include <stddef.h>
+#include <stdint.h>
+int pb_utf8_validate(const uint8_t *src, size_t len) {
+    volatile size_t x = len;
+    while (x != 0xDEADBEEFu) { x = (x + 1u) & 0xFFu; }
+    return src != 0;
+}
+"#;
+        let (_tmp, repo, kpath) = setup_mock_repo("generic__inf_loop.c", loop_c);
+        fs::write(
+            repo.root().join("problems/utf8_validate/verifier.c"),
+            "#include <stddef.h>\n#include <stdint.h>\nint pb_utf8_validate(const uint8_t *, size_t);\nint main(void){ uint8_t b[4]={65,66,67,68}; return pb_utf8_validate(b,4) ? 0 : 1; }\n",
+        )
+        .unwrap();
+        let hw = crate::hardware::probe_hardware();
+        let res = verify_kernel(&repo, &hw, &kpath, true, false, Some(1)).unwrap();
+        assert!(
+            !res.ok && res.stage == "timeout_san",
+            "expected timeout_san failure, got: {res:?}"
         );
     }
 }
