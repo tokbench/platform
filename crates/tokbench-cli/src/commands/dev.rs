@@ -1,5 +1,8 @@
 use crate::error::{CliError, CliResult};
 use crate::hardware::HardwareProfile;
+use crate::kernel::amalgamate::{
+    self, AmalgamateProblemReport, amalgamate_problem,
+};
 use crate::kernel::champion::CandidateKernel;
 use crate::kernel::meta::{
     KernelMeta, KernelTier, TargetScope, canonical_filename, replace_or_prepend_meta_header,
@@ -504,6 +507,72 @@ pub fn run_check_pr(
         path_guard_errors,
         kernels: checks,
         pr_result_block,
+    })
+}
+
+/* ---- 6. `tokbench amalgamate` ---- */
+
+#[derive(Debug, Serialize)]
+pub struct AmalgamateOutput {
+    pub ok: bool,
+    pub mode: String,
+    pub out_dir: String,
+    pub tracked_only: bool,
+    pub problems: Vec<AmalgamateProblemReport>,
+    pub drifted: Vec<String>,
+}
+
+pub fn run_amalgamate(
+    repo: &KernelsRepo,
+    problems: &[String],
+    out_dir_opt: Option<&Path>,
+    check_only: bool,
+    include_untracked: bool,
+) -> CliResult<AmalgamateOutput> {
+    let target_probs: Vec<String> = if problems.is_empty() {
+        repo.list_problems()
+    } else {
+        for p in problems {
+            repo.problem_dir(p)?;
+        }
+        problems.to_vec()
+    };
+
+    let out_dir = amalgamate::resolve_out_dir(repo, out_dir_opt);
+    let tracked_only = !include_untracked && repo.git_tracked_files().is_some();
+
+    let mut reports = Vec::with_capacity(target_probs.len());
+    let mut drifted = Vec::new();
+
+    for prob in &target_probs {
+        let rep = amalgamate_problem(repo, prob, &out_dir, check_only, include_untracked)?;
+        if !rep.in_sync {
+            drifted.push(rep.output.clone());
+        }
+        let status = if !rep.in_sync {
+            "DRIFT"
+        } else if check_only {
+            "OK"
+        } else {
+            "AMALGAMATED"
+        };
+        eprintln!(
+            "[{status}] {:18} -> {} ({} bytes, {} variants)",
+            rep.problem,
+            rep.output,
+            rep.bytes,
+            rep.variants.len()
+        );
+        reports.push(rep);
+    }
+
+    Ok(AmalgamateOutput {
+        ok: drifted.is_empty(),
+        mode: if check_only { "check" } else { "write" }.into(),
+        out_dir: repo.relative_slash(&out_dir),
+        tracked_only,
+        problems: reports,
+        drifted,
     })
 }
 

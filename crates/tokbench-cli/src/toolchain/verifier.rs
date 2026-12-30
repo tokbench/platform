@@ -6,6 +6,7 @@ use super::{
 };
 use crate::error::{CliError, CliResult};
 use crate::hardware::HardwareProfile;
+use crate::kernel::amalgamate;
 use crate::kernel::audit;
 use crate::kernel::meta::{KernelMeta, KernelTier, parse_or_infer_meta, validate_kernel_filename};
 use crate::kernel::repo::KernelsRepo;
@@ -227,11 +228,13 @@ pub fn verify_kernel(
 
     if tier != KernelTier::Safe {
         verify_c_kernel(
+            repo,
             &cc,
             &core_dir,
             &pdir,
             &verifier_c,
             &resolved,
+            &src,
             &problem,
             tier,
             &kname,
@@ -265,11 +268,13 @@ pub fn verify_kernel(
 
 #[allow(clippy::too_many_arguments)]
 fn verify_c_kernel(
+    repo: &KernelsRepo,
     cc: &str,
     core_dir: &Path,
     pdir: &Path,
     verifier_c: &Path,
     resolved: &Path,
+    src: &str,
     problem: &str,
     tier: KernelTier,
     kname: &str,
@@ -429,6 +434,24 @@ fn verify_c_kernel(
         TimedRunResult::Completed(_) => {}
     }
 
+    // Stage 2.5: Dual-copy portable single-header amalgamation smoke compile (systems kernels).
+    // Catches leaked file-scope symbols, typedef/struct/enum/macro collisions, and missing
+    // x86_64 target attributes BEFORE a PR can ever break `dist/` after merge.
+    if tier == KernelTier::Systems
+        && let Some(amalg_errs) =
+            smoke_compile_amalgamated(repo, cc, problem, resolved, &meta, src, hw, tmp)?
+    {
+        return Ok(fail_output(
+            problem.into(),
+            tier,
+            kname.into(),
+            meta,
+            "compile_amalgamate",
+            warnings,
+            amalg_errs,
+        ));
+    }
+
     let v1_note = run_llvm_mca(cc, core_dir, resolved, &isa_flags, tmp);
     Ok(VerifyOutput {
         ok: true,
@@ -568,6 +591,73 @@ fn audit_c_object_symbols(
         Ok(None)
     } else {
         Ok(Some(errs))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn smoke_compile_amalgamated(
+    repo: &KernelsRepo,
+    cc: &str,
+    problem: &str,
+    resolved: &Path,
+    meta: &KernelMeta,
+    src: &str,
+    hw: &HardwareProfile,
+    tmp: &TempWorkDir,
+) -> CliResult<Option<Vec<String>>> {
+    if amalgamate::load_problem_abi_function(repo, problem).is_err()
+        || !repo.baseline_path(problem)?.is_file()
+    {
+        return Ok(None);
+    }
+
+    let header_src = match amalgamate::render_verify_smoke_header(repo, problem, resolved, meta, src)
+    {
+        Ok(h) => h,
+        Err(e) => return Ok(Some(vec![format!("amalgamate smoke generation failed: {e}")])),
+    };
+
+    let amalg_dir = tmp.path().join("amalg_smoke");
+    fs::create_dir_all(&amalg_dir)
+        .map_err(|e| CliError::new(format!("mkdir {}: {e}", amalg_dir.display())))?;
+    let hdr_name = format!("tokbench_{problem}.h");
+    let hdr_path = amalg_dir.join(&hdr_name);
+    let shim_path = amalg_dir.join("smoke_tu.c");
+    let obj_path = amalg_dir.join("smoke_tu.o");
+
+    fs::write(&hdr_path, &header_src)
+        .map_err(|e| CliError::new(format!("write {}: {e}", hdr_path.display())))?;
+    fs::write(
+        &shim_path,
+        format!("#define TOKBENCH_IMPLEMENTATION\n#include \"{hdr_name}\"\n"),
+    )
+    .map_err(|e| CliError::new(format!("write {}: {e}", shim_path.display())))?;
+
+    // Compile portably (NO `-march=native` and NO `-mavx2` on x86_64) to verify runtime-dispatched
+    // `TOKBENCH_TARGET_ATTR` coverage; on arm64 pass optional ARMv8.2+ flags so `#if __ARM_FEATURE_*`
+    // branches are actually compiled and checked.
+    let mut args = vec!["-std=c11".into(), "-O2".into(), "-c".into()];
+    if cfg!(target_os = "windows") {
+        args.push("-D_CRT_SECURE_NO_WARNINGS".into());
+    }
+    if meta.arch == "arm64" {
+        args.extend(c_isa_flags(&meta.arch, &meta.requires, &hw.os));
+    }
+    args.extend([
+        format!("-I{}", amalg_dir.display()),
+        shim_path.display().to_string(),
+        "-o".into(),
+        obj_path.display().to_string(),
+    ]);
+
+    let out = run_cc(cc, &args)?;
+    if out.status.success() {
+        Ok(None)
+    } else {
+        let diag = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Ok(Some(vec![format!(
+            "Dual-copy portable single-header amalgamation compile failed:\n{diag}"
+        )]))
     }
 }
 
@@ -887,5 +977,52 @@ int pb_utf8_validate(const uint8_t *src, size_t len) {
             !res.ok && res.stage == "timeout_san",
             "expected timeout_san failure, got: {res:?}"
         );
+    }
+
+    #[test]
+    fn verify_kernel_runs_amalgamate_smoke_compile() {
+        if find_c_compiler().is_err() {
+            return;
+        }
+        let kernel_c = r#"// tokbench-meta: target=generic arch=any requires=none tier=systems model=test author=@ci
+#include "tokbench_abi.h"
+
+#define helper_ok(x) (TBL[(x) & 1u] != 0)
+enum Mode { M_A = 1, M_B = 2 };
+typedef struct { enum Mode m; size_t len; } ctx_t;
+static const uint8_t __attribute__((aligned(16))) TBL[2] = { 1, 1 };
+static __attribute__((noinline)) int run_check(const ctx_t *c, const uint8_t *s) {
+    return (c->m == M_A && c->len > 0) ? helper_ok(s[0]) : 1;
+}
+PB_EXPORT int pb_utf8_validate(const uint8_t *src, size_t len) {
+    ctx_t c = { .m = M_A, .len = len };
+    return run_check(&c, src);
+}
+"#;
+        let (_tmp, repo, kpath) = setup_mock_repo("generic__amalg_ok.c", kernel_c);
+        fs::write(
+            repo.abi_header_path(),
+            "#ifndef TOKBENCH_ABI_H\n#define TOKBENCH_ABI_H\n#include <stddef.h>\n#include <stdint.h>\n#define PB_EXPORT\nPB_EXPORT int pb_utf8_validate(const uint8_t *src, size_t len);\n#endif /* TOKBENCH_ABI_H */\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.root().join("problems/utf8_validate/spec.json"),
+            r#"{"id":"utf8_validate","abi_function":"pb_utf8_validate"}"#,
+        )
+        .unwrap();
+        fs::write(
+            repo.root().join("problems/utf8_validate/kernels/baseline.c"),
+            "#include \"tokbench_abi.h\"\nint pb_utf8_validate(const uint8_t *src, size_t len) { return src != 0 || len == 0; }\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.root().join("problems/utf8_validate/verifier.c"),
+            "#include \"tokbench_abi.h\"\nint main(void){ uint8_t b[4]={65,66,67,68}; return pb_utf8_validate(b,4) ? 0 : 1; }\n",
+        )
+        .unwrap();
+
+        let hw = crate::hardware::probe_hardware();
+        let res = verify_kernel(&repo, &hw, &kpath, true, false, None).unwrap();
+        assert!(res.ok && res.stage == "passed", "expected full pass including compile_amalgamate, got: {res:?}");
     }
 }

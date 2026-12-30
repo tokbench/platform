@@ -122,6 +122,23 @@ enum Commands {
         timeout_secs: Option<u64>,
     },
 
+    /// [Maintainer/CI] Generate or drift-check stb-style single-header libraries (`dist/tokbench_*.h`)
+    Amalgamate {
+        #[arg(long)]
+        kernels_dir: Option<PathBuf>,
+        /// Problem IDs to amalgamate (defaults to all problems under `problems/`)
+        problems: Vec<String>,
+        /// Output directory (defaults to `<kernels_dir>/dist`)
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+        /// Verify committed headers match freshly generated output byte-for-byte without writing
+        #[arg(long)]
+        check: bool,
+        /// Include untracked local `.c` kernels (default: git-tracked files only when inside a git repo)
+        #[arg(long)]
+        include_untracked: bool,
+    },
+
     /// [End-User Track] Zero-compiler signed runner across all 5 Spec v1.0 problems + Peak Index
     Run {
         #[arg(long)]
@@ -312,6 +329,31 @@ pub fn dispatch() -> CliResult<()> {
                 Ok(())
             } else {
                 Err(CliError::new("PR check failed (see JSON report above)"))
+            }
+        }
+        Commands::Amalgamate {
+            kernels_dir,
+            problems,
+            out_dir,
+            check,
+            include_untracked,
+        } => {
+            let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
+            let out = dev::run_amalgamate(
+                &repo,
+                &problems,
+                out_dir.as_deref(),
+                check,
+                include_untracked,
+            )?;
+            print_json(&out)?;
+            if out.ok {
+                Ok(())
+            } else {
+                Err(CliError::new(format!(
+                    "amalgamated headers out of sync: {}",
+                    out.drifted.join(", ")
+                )))
             }
         }
         Commands::Run {

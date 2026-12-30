@@ -1,5 +1,6 @@
 use super::meta::KernelTier;
 use crate::error::{CliError, CliResult};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -58,6 +59,14 @@ impl KernelsRepo {
         self.root.join("core")
     }
 
+    pub fn dist_dir(&self) -> PathBuf {
+        self.root.join("dist")
+    }
+
+    pub fn abi_header_path(&self) -> PathBuf {
+        self.core_dir().join("tokbench_abi.h")
+    }
+
     pub fn build_dir(&self) -> PathBuf {
         self.root.join("build")
     }
@@ -91,6 +100,10 @@ impl KernelsRepo {
 
     pub fn verifier_path(&self, problem: &str) -> CliResult<PathBuf> {
         Ok(self.problem_dir(problem)?.join("verifier.c"))
+    }
+
+    pub fn spec_path(&self, problem: &str) -> CliResult<PathBuf> {
+        Ok(self.problem_dir(problem)?.join("spec.json"))
     }
 
     pub fn list_problems(&self) -> Vec<String> {
@@ -192,6 +205,29 @@ impl KernelsRepo {
             .filter(|o| o.status.success())?;
         let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (!name.is_empty()).then_some(name)
+    }
+
+    /// Returns git-tracked relative slash-separated paths when inside a git worktree,
+    /// or `None` when not a git repository (e.g., extracted tarballs or temp test fixtures).
+    pub fn git_tracked_files(&self) -> Option<HashSet<String>> {
+        if !self.root.join(".git").exists() {
+            return None;
+        }
+        let out = Command::new("git")
+            .args(["-C", &self.root.display().to_string(), "ls-files", "-z"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let mut set = HashSet::new();
+        for entry in out.stdout.split(|&b| b == 0) {
+            if entry.is_empty() {
+                continue;
+            }
+            if let Ok(s) = std::str::from_utf8(entry) {
+                set.insert(s.replace('\\', "/"));
+            }
+        }
+        Some(set)
     }
 
     /// Returns dirty/untracked files, falling back to `origin/main...HEAD` diff when working tree is clean.

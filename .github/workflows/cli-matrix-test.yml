@@ -226,6 +226,14 @@ jobs:
           batch, _ = run_json(["verify", "--strict-meta", "--skip-incompatible-arch", "--all"])
           assert batch["ok"] and batch["failed"] == 0 and batch["passed"] > 0, f"batch verify failed: {batch}"
 
+          # 2c. Single-header amalgamation generation + byte-for-byte --check into temp dir
+          import tempfile
+          with tempfile.TemporaryDirectory(prefix="tb_amalg_ci_") as adir:
+              am_w, _ = run_json(["amalgamate", "--out-dir", adir])
+              assert am_w["ok"] and len(am_w["problems"]) == 5, f"amalgamate write failed: {am_w}"
+              am_c, _ = run_json(["amalgamate", "--out-dir", adir, "--check"])
+              assert am_c["ok"] and not am_c["drifted"], f"amalgamate --check failed: {am_c}"
+
           # 3. Full E2E Systems C loop: new -> verify --strict-meta -> race
           new_c, _ = run_json([
               "new", "utf8_validate", "ci_c_smoke",
