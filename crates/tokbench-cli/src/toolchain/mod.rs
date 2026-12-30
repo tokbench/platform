@@ -432,8 +432,8 @@ mod tests {
     #[test]
     fn run_command_with_timeout_kills_hanging_child() {
         let mut cmd = if cfg!(target_os = "windows") {
-            let mut c = Command::new("cmd");
-            c.args(["/C", "ping -n 8 127.0.0.1 >nul"]);
+            let mut c = Command::new("ping");
+            c.args(["-n", "8", "127.0.0.1"]);
             c
         } else {
             let mut c = Command::new("sleep");
