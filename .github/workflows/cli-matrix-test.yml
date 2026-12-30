@@ -21,6 +21,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: cli-matrix-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   native-matrix:
     name: Native (${{ matrix.label }})
@@ -176,6 +180,10 @@ jobs:
           for prob in ["utf8_validate", "varint_decode", "u32_intersect", "q4_gemv", "lz4_block_decode"]:
               ch, _ = run_json(["champion", prob])
               assert ch["champion"]["path"], f"no champion for {prob}"
+
+          # 2b. Batch verify across entire repo with --strict-meta --skip-incompatible-arch
+          batch, _ = run_json(["verify", "--strict-meta", "--skip-incompatible-arch", "--all"])
+          assert batch["ok"] and batch["failed"] == 0 and batch["passed"] > 0, f"batch verify failed: {batch}"
 
           # 3. Full E2E Systems C loop: new -> verify --strict-meta -> race
           new_c, _ = run_json([

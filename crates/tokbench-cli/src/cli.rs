@@ -56,11 +56,17 @@ enum Commands {
     Verify {
         #[arg(long)]
         kernels_dir: Option<PathBuf>,
-        /// Path to kernel source file (.c or .rs)
-        kernel: PathBuf,
+        /// Path(s) to kernel source file(s) (.c or .rs). Omit (or pass `--all`) to verify all kernels in the repo.
+        kernels: Vec<PathBuf>,
+        /// Verify every kernel under `problems/*/kernels/`
+        #[arg(long)]
+        all: bool,
         /// Enforce strict v2 `// tokbench-meta:` (`sku:`/`microarch:`/`isa:`/`generic`, `arch=`, `requires=`)
         #[arg(long)]
         strict_meta: bool,
+        /// Static-audit and skip host execution when kernel `arch=` or `requires=` is incompatible with this host
+        #[arg(long)]
+        skip_incompatible_arch: bool,
     },
 
     /// [Agent/Dev] Show the active champion kernel to beat for your exact CPU (via 4-level inheritance chain)
@@ -175,20 +181,52 @@ pub fn dispatch() -> CliResult<()> {
         }
         Commands::Verify {
             kernels_dir,
-            kernel,
+            kernels,
+            all,
             strict_meta,
+            skip_incompatible_arch,
         } => {
+            if all && !kernels.is_empty() {
+                return Err(CliError::new(
+                    "cannot specify both `--all` and explicit kernel paths",
+                ));
+            }
             let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
             let hw = probe_hardware();
-            let out = dev::run_verify(&repo, &hw, &kernel, strict_meta)?;
-            print_json(&out)?;
-            if out.ok {
-                Ok(())
+            if !all && kernels.len() == 1 {
+                let out = dev::run_verify(
+                    &repo,
+                    &hw,
+                    &kernels[0],
+                    strict_meta,
+                    skip_incompatible_arch,
+                )?;
+                print_json(&out)?;
+                if out.ok {
+                    Ok(())
+                } else {
+                    Err(CliError::new(format!(
+                        "verification failed at stage `{}` for `{}`",
+                        out.stage, out.kernel
+                    )))
+                }
             } else {
-                Err(CliError::new(format!(
-                    "verification failed at stage `{}` for `{}`",
-                    out.stage, out.kernel
-                )))
+                let out = dev::run_verify_batch(
+                    &repo,
+                    &hw,
+                    &kernels,
+                    strict_meta,
+                    skip_incompatible_arch,
+                )?;
+                print_json(&out)?;
+                if out.ok {
+                    Ok(())
+                } else {
+                    Err(CliError::new(format!(
+                        "verification failed for {} of {} kernel(s)",
+                        out.failed, out.total
+                    )))
+                }
             }
         }
         Commands::Champion {

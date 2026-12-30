@@ -17,6 +17,7 @@ use std::process::Command;
 #[derive(Debug, Serialize)]
 pub struct VerifyOutput {
     pub ok: bool,
+    pub skipped: bool,
     pub problem: String,
     pub tier: String,
     pub kernel: String,
@@ -39,6 +40,7 @@ fn fail_output(
 ) -> VerifyOutput {
     VerifyOutput {
         ok: false,
+        skipped: false,
         problem,
         tier: tier.as_str().into(),
         kernel,
@@ -71,6 +73,7 @@ pub fn verify_kernel(
     hw: &HardwareProfile,
     kernel_path: &Path,
     strict_meta: bool,
+    skip_incompatible_arch: bool,
 ) -> CliResult<VerifyOutput> {
     let resolved = repo.resolve_input_path(kernel_path);
     let (problem, tier) = repo.infer_problem_and_tier(&resolved)?;
@@ -112,8 +115,21 @@ pub fn verify_kernel(
         }
     }
 
+    if !errors.is_empty() {
+        return Ok(fail_output(
+            problem,
+            tier,
+            kname,
+            meta,
+            "metadata_audit",
+            warnings,
+            errors,
+        ));
+    }
+
+    let mut incompat_reasons = Vec::new();
     if !hw.supports_arch(&meta.arch) {
-        errors.push(format!(
+        incompat_reasons.push(format!(
             "Kernel targets `arch={}`, incompatible with host `arch={}`",
             meta.arch, hw.arch
         ));
@@ -125,12 +141,13 @@ pub fn verify_kernel(
             .filter(|r| !hw.has_feature(r))
             .cloned()
             .collect();
-        errors.push(format!(
+        incompat_reasons.push(format!(
             "Kernel requires unsupported host ISA features: {}",
             missing.join(",")
         ));
     }
-    if !errors.is_empty() {
+
+    if !incompat_reasons.is_empty() && !skip_incompatible_arch {
         return Ok(fail_output(
             problem,
             tier,
@@ -138,7 +155,7 @@ pub fn verify_kernel(
             meta,
             "metadata_audit",
             warnings,
-            errors,
+            incompat_reasons,
         ));
     }
 
@@ -157,6 +174,23 @@ pub fn verify_kernel(
             warnings,
             audit_errs,
         ));
+    }
+
+    if !incompat_reasons.is_empty() {
+        warnings.extend(incompat_reasons);
+        return Ok(VerifyOutput {
+            ok: true,
+            skipped: true,
+            problem,
+            tier: tier.as_str().into(),
+            kernel: kname,
+            meta,
+            stage: "skipped_incompatible_arch".into(),
+            rung: "V0".into(),
+            v1: None,
+            warnings,
+            errors: Vec::new(),
+        });
     }
 
     let cc = find_c_compiler()?;
@@ -320,6 +354,7 @@ fn verify_c_kernel(
     let v1_note = run_llvm_mca(cc, core_dir, resolved, &isa_flags, tmp);
     Ok(VerifyOutput {
         ok: true,
+        skipped: false,
         problem: problem.into(),
         tier: tier.as_str().into(),
         kernel: kname.into(),
@@ -492,6 +527,7 @@ fn verify_safe_rust_kernel(
 
     Ok(VerifyOutput {
         ok: true,
+        skipped: false,
         problem: problem.into(),
         tier: "safe".into(),
         kernel: kname.into(),
@@ -502,4 +538,81 @@ fn verify_safe_rust_kernel(
         warnings,
         errors: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn mock_arm64_hw() -> HardwareProfile {
+        HardwareProfile {
+            os: "macos".into(),
+            arch: "arm64".into(),
+            vendor: "apple".into(),
+            cpu_model: "Apple M3 Pro".into(),
+            cpu_id_raw: "apple:m3_pro".into(),
+            sku_id: "apple_m3_pro_6p6e_arm64".into(),
+            microarch_id: "apple_m3_series".into(),
+            isa_family_id: "arm64_neon_dotprod".into(),
+            inheritance_chain: vec![
+                "generic".into(),
+                "isa:arm64_neon_dotprod".into(),
+                "microarch:apple_m3_series".into(),
+                "sku:apple_m3_pro_6p6e_arm64".into(),
+            ],
+            total_cores: 12,
+            physical_cores: 12,
+            p_cores: 6,
+            e_cores: 6,
+            cache_line_bytes: 128,
+            ram_gb: 36.0,
+            caches_kb: BTreeMap::new(),
+            isa_features: vec!["dotprod".into(), "neon".into()],
+        }
+    }
+
+    fn setup_mock_repo(kernel_name: &str, kernel_src: &str) -> (TempWorkDir, KernelsRepo, std::path::PathBuf) {
+        let tmp = TempWorkDir::new("tb_verify_unit").unwrap();
+        fs::create_dir_all(tmp.path().join("core")).unwrap();
+        fs::write(tmp.path().join("core/tokbench_abi.h"), "// abi\n").unwrap();
+        let sys_dir = tmp.path().join("problems/utf8_validate/kernels/systems");
+        fs::create_dir_all(&sys_dir).unwrap();
+        fs::write(tmp.path().join("problems/utf8_validate/spec.json"), "{}\n").unwrap();
+        fs::write(tmp.path().join("problems/utf8_validate/verifier.c"), "int main(void){return 0;}\n").unwrap();
+        let kpath = sys_dir.join(kernel_name);
+        fs::write(&kpath, kernel_src).unwrap();
+        let repo = KernelsRepo::discover(Some(tmp.path())).unwrap();
+        (tmp, repo, kpath)
+    }
+
+    #[test]
+    fn skip_incompatible_arch_static_audits_then_skips() {
+        let src = "// tokbench-meta: target=isa:x86_avx2 arch=x86_64 requires=avx2 tier=systems model=test author=@ci\nint ok(void) { return 1; }\n";
+        let (_tmp, repo, kpath) = setup_mock_repo("x86_avx2__test_skip.c", src);
+        let hw = mock_arm64_hw();
+
+        // Without skip flag -> fails at metadata_audit
+        let fail = verify_kernel(&repo, &hw, &kpath, true, false).unwrap();
+        assert!(!fail.ok && !fail.skipped && fail.stage == "metadata_audit");
+
+        // With skip flag -> static-audits and passes as skipped
+        let skip = verify_kernel(&repo, &hw, &kpath, true, true).unwrap();
+        assert!(skip.ok && skip.skipped && skip.stage == "skipped_incompatible_arch");
+        assert!(!skip.warnings.is_empty());
+    }
+
+    #[test]
+    fn skip_incompatible_arch_still_rejects_banned_code_and_bad_meta() {
+        let bad_c = "// tokbench-meta: target=isa:x86_avx2 arch=x86_64 requires=avx2 tier=systems model=test author=@ci\nint bad(void) { return system(\"id\"); }\n";
+        let (_tmp1, repo1, kpath1) = setup_mock_repo("x86_avx2__bad_syscall.c", bad_c);
+        let hw = mock_arm64_hw();
+        let r1 = verify_kernel(&repo1, &hw, &kpath1, true, true).unwrap();
+        assert!(!r1.ok && !r1.skipped && r1.stage == "static_audit");
+
+        let bad_meta = "// missing header\nint f(void) { return 0; }\n";
+        let (_tmp2, repo2, kpath2) = setup_mock_repo("x86_avx2__no_meta.c", bad_meta);
+        let r2 = verify_kernel(&repo2, &hw, &kpath2, true, true).unwrap();
+        assert!(!r2.ok && !r2.skipped && r2.stage == "metadata_audit");
+    }
 }

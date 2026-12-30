@@ -148,13 +148,78 @@ pub fn run_new(
 
 /* ---- 2. `tokbench verify` ---- */
 
+#[derive(Debug, Serialize)]
+pub struct VerifyBatchOutput {
+    pub ok: bool,
+    pub host_arch: String,
+    pub host_sku: String,
+    pub total: usize,
+    pub passed: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub results: Vec<VerifyOutput>,
+}
+
 pub fn run_verify(
     repo: &KernelsRepo,
     hw: &HardwareProfile,
     kernel_path: &Path,
     strict_meta: bool,
+    skip_incompatible_arch: bool,
 ) -> CliResult<VerifyOutput> {
-    verify_kernel(repo, hw, kernel_path, strict_meta)
+    verify_kernel(repo, hw, kernel_path, strict_meta, skip_incompatible_arch)
+}
+
+pub fn run_verify_batch(
+    repo: &KernelsRepo,
+    hw: &HardwareProfile,
+    kernel_paths: &[PathBuf],
+    strict_meta: bool,
+    skip_incompatible_arch: bool,
+) -> CliResult<VerifyBatchOutput> {
+    let targets: Vec<PathBuf> = if kernel_paths.is_empty() {
+        let mut all = Vec::new();
+        for prob in repo.list_problems() {
+            for (path, _) in repo.list_kernel_files(&prob, None)? {
+                all.push(path);
+            }
+        }
+        all
+    } else {
+        kernel_paths.to_vec()
+    };
+
+    let mut results = Vec::with_capacity(targets.len());
+    let mut passed = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+
+    for kp in &targets {
+        let res = verify_kernel(repo, hw, kp, strict_meta, skip_incompatible_arch)?;
+        let tag = if res.skipped {
+            skipped += 1;
+            "SKIP"
+        } else if res.ok {
+            passed += 1;
+            "PASS"
+        } else {
+            failed += 1;
+            "FAIL"
+        };
+        eprintln!("[{tag}] {:16} | {:8} | {}", res.problem, res.tier, res.kernel);
+        results.push(res);
+    }
+
+    Ok(VerifyBatchOutput {
+        ok: failed == 0,
+        host_arch: hw.arch.clone(),
+        host_sku: hw.sku_id.clone(),
+        total: results.len(),
+        passed,
+        skipped,
+        failed,
+        results,
+    })
 }
 
 /* ---- 3. `tokbench champion` ---- */
@@ -271,10 +336,84 @@ pub struct PrKernelCheck {
 }
 
 #[derive(Debug, Serialize)]
+struct PrResultEntry<'a> {
+    problem: &'a str,
+    tier: &'a str,
+    path: &'a str,
+    kernel: &'a str,
+    author: &'a str,
+    model: &'a str,
+    ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    baseline_ms: Option<f64>,
+    champion: &'a str,
+    champion_ms: f64,
+    median_ratio: f64,
+    ci95_low: f64,
+    promoted: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct PrResultPayload<'a> {
+    schema_version: u8,
+    cpu_model: &'a str,
+    sku_id: &'a str,
+    arch: &'a str,
+    microarch_id: &'a str,
+    results: Vec<PrResultEntry<'a>>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct CheckPrOutput {
     pub ok: bool,
     pub path_guard_errors: Vec<String>,
     pub kernels: Vec<PrKernelCheck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_result_block: Option<String>,
+}
+
+fn format_pr_result_block(hw: &HardwareProfile, checks: &[PrKernelCheck]) -> Option<String> {
+    let entries: Vec<PrResultEntry<'_>> = checks
+        .iter()
+        .filter_map(|c| {
+            let race = c.race.as_ref()?;
+            if !c.verify.ok {
+                return None;
+            }
+            let baseline_ms = race
+                .champion
+                .ends_with("/baseline.c")
+                .then_some(race.champion_p50_ms);
+            Some(PrResultEntry {
+                problem: &c.verify.problem,
+                tier: &c.verify.tier,
+                path: &c.path,
+                kernel: &c.verify.kernel,
+                author: &c.verify.meta.author,
+                model: &c.verify.meta.model,
+                ms: race.challenger_p50_ms,
+                baseline_ms,
+                champion: &race.champion,
+                champion_ms: race.champion_p50_ms,
+                median_ratio: race.median_ratio,
+                ci95_low: race.ci95_low,
+                promoted: race.promoted,
+            })
+        })
+        .collect();
+    if entries.is_empty() {
+        return None;
+    }
+    let payload = PrResultPayload {
+        schema_version: 1,
+        cpu_model: &hw.cpu_model,
+        sku_id: &hw.sku_id,
+        arch: &hw.arch,
+        microarch_id: &hw.microarch_id,
+        results: entries,
+    };
+    let json = serde_json::to_string(&payload).ok()?;
+    Some(format!("<!-- tokbench-result\n{json}\n-->"))
 }
 
 pub fn run_check_pr(
@@ -308,7 +447,7 @@ pub fn run_check_pr(
     let mut checks = Vec::new();
     let mut all_ok = path_guard_errors.is_empty();
     for (rel, full) in kernel_paths {
-        let v = verify_kernel(repo, hw, &full, true)?;
+        let v = verify_kernel(repo, hw, &full, true, false)?;
         let mut r_opt = None;
         if v.ok && !skip_race {
             let r = run_race(repo, hw, Some(&v.problem), &full, None, None)?;
@@ -326,9 +465,84 @@ pub fn run_check_pr(
         });
     }
 
+    let pr_result_block = if all_ok && !skip_race {
+        format_pr_result_block(hw, &checks)
+    } else {
+        None
+    };
+
     Ok(CheckPrOutput {
         ok: all_ok,
         path_guard_errors,
         kernels: checks,
+        pr_result_block,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hardware::probe_hardware;
+
+    #[test]
+    fn pr_result_block_wraps_valid_json() {
+        let hw = probe_hardware();
+        let meta = KernelMeta::from_hardware(
+            &hw,
+            KernelTier::Systems,
+            TargetScope::Sku,
+            None,
+            "gemini-3".into(),
+            "@alice".into(),
+        )
+        .unwrap();
+        let checks = vec![PrKernelCheck {
+            path: "problems/utf8_validate/kernels/systems/test__fast.c".into(),
+            verify: VerifyOutput {
+                ok: true,
+                skipped: false,
+                problem: "utf8_validate".into(),
+                tier: "systems".into(),
+                kernel: "test__fast.c".into(),
+                meta,
+                stage: "passed".into(),
+                rung: "V0".into(),
+                v1: None,
+                warnings: Vec::new(),
+                errors: Vec::new(),
+            },
+            race: Some(RaceOutput {
+                problem: "utf8_validate".into(),
+                cpu_model: hw.cpu_model.clone(),
+                sku_id: hw.sku_id.clone(),
+                champion: "problems/utf8_validate/kernels/baseline.c".into(),
+                challenger: "problems/utf8_validate/kernels/systems/test__fast.c".into(),
+                pairs: 24,
+                champion_p50_ms: 4.99,
+                challenger_p50_ms: 0.16,
+                champion_peak_ms: 4.95,
+                challenger_peak_ms: 0.15,
+                median_ratio: 31.19,
+                ci95_low: 30.8,
+                ci95_high: 31.5,
+                wins_challenger: 24,
+                promotion_threshold: 1.02,
+                promoted: true,
+            }),
+        }];
+
+        let block = format_pr_result_block(&hw, &checks).expect("expected block");
+        assert!(block.starts_with("<!-- tokbench-result\n"));
+        assert!(block.ends_with("\n-->"));
+        let inner = block
+            .strip_prefix("<!-- tokbench-result\n")
+            .unwrap()
+            .strip_suffix("\n-->")
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(inner).unwrap();
+        assert_eq!(parsed["schema_version"], 1);
+        assert_eq!(parsed["results"][0]["ms"], 0.16);
+        assert_eq!(parsed["results"][0]["baseline_ms"], 4.99);
+        assert_eq!(parsed["results"][0]["promoted"], true);
+    }
 }
