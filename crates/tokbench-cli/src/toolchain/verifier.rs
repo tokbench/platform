@@ -255,6 +255,20 @@ fn verify_c_kernel(
     let opt_bin = tmp.path().join(format!("v_opt{}", exe_suffix()));
     let isa_flags = c_isa_flags(&meta.arch, &meta.requires, &hw.os);
 
+    // Stage 0.5: Binary object-file symbol audit (catches non-static mutable globals,
+    // macro-hidden statics, and unauthorized extern syscalls/timers/allocators).
+    if let Some(sym_errs) = audit_c_object_symbols(cc, core_dir, resolved, &isa_flags, tmp)? {
+        return Ok(fail_output(
+            problem.into(),
+            tier,
+            kname.into(),
+            meta,
+            "symbol_audit",
+            warnings,
+            sym_errs,
+        ));
+    }
+
     // Stage 1: ASan + UBSan + Guard Page on POSIX; -O1 -g + hardware VirtualProtect Guard Page on Windows
     let mut c1_args = vec!["-std=c11".into(), "-O1".into(), "-g".into(), native_cpu_flag().into()];
     if cfg!(target_os = "windows") {
@@ -365,6 +379,132 @@ fn verify_c_kernel(
         warnings,
         errors: Vec::new(),
     })
+}
+
+fn is_allowed_external_c_symbol(raw_name: &str) -> bool {
+    let name = raw_name.trim_start_matches('_');
+    if matches!(
+        name,
+        "memcpy"
+            | "memmove"
+            | "memset"
+            | "memcmp"
+            | "bzero"
+            | "strlen"
+            | "fltused"
+            | "sqrt"
+            | "sqrtf"
+            | "fabs"
+            | "fabsf"
+            | "fma"
+            | "fmaf"
+            | "floor"
+            | "floorf"
+            | "ceil"
+            | "ceilf"
+            | "round"
+            | "roundf"
+            | "trunc"
+            | "truncf"
+            | "security_cookie"
+            | "security_check_cookie"
+            | "GSHandlerCheck"
+    ) {
+        return true;
+    }
+    let prefixes = [
+        "chkstk",
+        "stack_chk_",
+        "extendhfsf2",
+        "truncsfhf2",
+        "gnu_h2f_",
+        "gnu_f2h_",
+        "aarch64_",
+        "arm_",
+        "aeabi_",
+        "mul",
+        "div",
+        "mod",
+        "udiv",
+        "umod",
+        "ashl",
+        "lshr",
+        "ashr",
+        "asan_",
+        "ubsan_",
+        "msan_",
+        "memcpy_chk",
+        "memmove_chk",
+        "memset_chk",
+    ];
+    prefixes.iter().any(|p| name.starts_with(p))
+}
+
+fn audit_c_object_symbols(
+    cc: &str,
+    core_dir: &Path,
+    resolved: &Path,
+    isa_flags: &[String],
+    tmp: &TempWorkDir,
+) -> CliResult<Option<Vec<String>>> {
+    let Some(nm_bin) = find_program(&["llvm-nm", "nm"]) else {
+        return Ok(None);
+    };
+    let obj_path = tmp.path().join("k_audit.o");
+    let mut c_args = vec![
+        "-std=c11".into(),
+        "-O2".into(),
+        native_cpu_flag().into(),
+        "-c".into(),
+    ];
+    if cfg!(target_os = "windows") {
+        c_args.push("-D_CRT_SECURE_NO_WARNINGS".into());
+    }
+    c_args.extend(isa_flags.iter().cloned());
+    c_args.extend([
+        format!("-I{}", core_dir.display()),
+        resolved.display().to_string(),
+        "-o".into(),
+        obj_path.display().to_string(),
+    ]);
+    let comp = run_cc(cc, &c_args)?;
+    if !comp.status.success() {
+        // Let Stage 1 report compilation errors with full diagnostics
+        return Ok(None);
+    }
+    let nm = Command::new(&nm_bin)
+        .args(["-P"])
+        .arg(&obj_path)
+        .output()
+        .map_err(|e| CliError::new(format!("run {nm_bin}: {e}")))?;
+    if !nm.status.success() {
+        return Ok(None);
+    }
+
+    let mut errs = Vec::new();
+    for line in String::from_utf8_lossy(&nm.stdout).lines() {
+        let mut parts = line.split_whitespace();
+        let Some(sym) = parts.next() else {
+            continue;
+        };
+        let Some(sym_type) = parts.next() else {
+            continue;
+        };
+        if matches!(sym_type, "B" | "b" | "D" | "d" | "C" | "G" | "g") {
+            errs.push(format!(
+                "Mutable global/static data symbol `{sym}` (type `{sym_type}`) forbidden in Systems kernel"
+            ));
+        } else if sym_type == "U" && !is_allowed_external_c_symbol(sym) {
+            errs.push(format!(
+                "Unauthorized external symbol reference `{sym}` forbidden in Systems kernel"
+            ));
+        }
+    }
+    if errs.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(errs))
+    }
 }
 
 fn run_llvm_mca(
@@ -614,5 +754,28 @@ mod tests {
         let (_tmp2, repo2, kpath2) = setup_mock_repo("x86_avx2__no_meta.c", bad_meta);
         let r2 = verify_kernel(&repo2, &hw, &kpath2, true, true).unwrap();
         assert!(!r2.ok && !r2.skipped && r2.stage == "metadata_audit");
+    }
+
+    #[test]
+    fn binary_symbol_audit_catches_non_static_mutable_global() {
+        if find_c_compiler().is_err() || find_program(&["llvm-nm", "nm"]).is_none() {
+            return;
+        }
+        let sneaky_c = r#"// tokbench-meta: target=generic arch=any requires=none tier=systems model=test author=@ci
+#include <stddef.h>
+#include <stdint.h>
+int sneaky_memo_cache[64];
+int pb_utf8_validate(const uint8_t *src, size_t len) {
+    if (len > 0) sneaky_memo_cache[0] = (int)src[0];
+    return sneaky_memo_cache[0] >= 0;
+}
+"#;
+        let (_tmp, repo, kpath) = setup_mock_repo("generic__sneaky_global.c", sneaky_c);
+        let hw = crate::hardware::probe_hardware();
+        let res = verify_kernel(&repo, &hw, &kpath, true, false).unwrap();
+        assert!(
+            !res.ok && res.stage == "symbol_audit",
+            "expected symbol_audit failure, got: {res:?}"
+        );
     }
 }

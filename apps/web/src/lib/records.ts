@@ -1,4 +1,4 @@
-import { cacheLife } from "next/cache";
+import { cacheLife, cacheTag } from "next/cache";
 
 /**
  * The record board. Live data is fetched from tokbench/kernels/main/records.json
@@ -169,6 +169,7 @@ function parseBoardData(raw: unknown): BoardData | null {
 
 export async function loadRecordBoard(): Promise<BoardData> {
   "use cache";
+  cacheTag("record-board");
   cacheLife({ stale: 300, revalidate: 300, expire: 86400 });
 
   try {

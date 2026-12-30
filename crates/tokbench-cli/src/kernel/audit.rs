@@ -104,28 +104,69 @@ fn contains_call(haystack: &str, func: &str) -> bool {
     false
 }
 
+fn strip_line_continuations(src: &str) -> String {
+    src.replace("\\\r\n", "").replace("\\\n", "")
+}
+
+fn collapse_rust_colons(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let bytes = src.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    while i < n {
+        if i + 1 < n && bytes[i] == b':' && bytes[i + 1] == b':' {
+            while out.ends_with([' ', '\t']) {
+                out.pop();
+            }
+            out.push_str("::");
+            i += 2;
+            while i < n && (bytes[i] == b' ' || bytes[i] == b'\t') {
+                i += 1;
+            }
+            continue;
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
 pub fn audit_c(src: &str) -> Vec<String> {
-    let cleaned = strip_c_like_comments(src);
+    let spliced = strip_line_continuations(src);
+    let cleaned = strip_c_like_comments(&spliced);
     let mut errs = Vec::new();
 
     for line in cleaned.lines() {
         let st = line.trim();
-        if st.starts_with('#') && st.contains("include") {
-            for h in [
-                "stdio.h", "stdlib.h", "unistd.h", "fcntl.h", "dlfcn.h", "pthread.h", "signal.h",
-                "time.h", "sys/",
-            ] {
-                if st.contains(&format!("<{h}")) || st.contains(&format!("\"{h}")) {
-                    errs.push(format!("Banned system/IO/timing header: `{st}`"));
+        if st.starts_with('#') {
+            if st.contains("include_next") || st.contains("embed") {
+                errs.push(format!("Banned preprocessor directive: `{st}`"));
+            }
+            if st.contains("pragma") {
+                errs.push(format!("Banned `#pragma` directive in Systems kernel: `{st}`"));
+            }
+            if st.contains("define") && st.contains("##") {
+                errs.push(format!("Token-pasting `##` in macro forbidden (anti-evasion): `{st}`"));
+            }
+            if st.contains("include") {
+                for h in [
+                    "stdio.h", "stdlib.h", "unistd.h", "fcntl.h", "dlfcn.h", "pthread.h",
+                    "signal.h", "time.h", "sys/", "windows.h", "winsock2.h", "process.h",
+                    "io.h", "direct.h", "syscall.h", "linux/", "mach/", "stdatomic.h",
+                    "threads.h", "setjmp.h", "omp.h", "dispatch/", "execinfo.h", "ucontext.h",
+                ] {
+                    if st.contains(&format!("<{h}")) || st.contains(&format!("\"{h}")) {
+                        errs.push(format!("Banned system/IO/timing/threading header: `{st}`"));
+                    }
+                }
+                if st.contains("reference.h") {
+                    errs.push(format!("Banned reference.h include: `{st}`"));
                 }
             }
-            if st.contains("reference.h") {
-                errs.push(format!("Banned reference.h include: `{st}`"));
-            }
         }
-        if st.starts_with("static ")
+        if contains_word(st, "static")
             && !st.starts_with("static inline ")
-            && !st.starts_with("static const ")
+            && !contains_word(st, "const")
             && !st.contains('(')
         {
             errs.push(format!(
@@ -133,14 +174,33 @@ pub fn audit_c(src: &str) -> Vec<String> {
                 &st[..st.len().min(60)]
             ));
         }
+        if contains_word(st, "extern") && !st.contains("extern \"C\"") {
+            errs.push(format!(
+                "Manual `extern` linkage declaration forbidden in Systems kernel: `{}`",
+                &st[..st.len().min(60)]
+            ));
+        }
+    }
+
+    if contains_word(&cleaned, "_Pragma") {
+        errs.push("Banned `_Pragma(...)` operator in Systems kernel".into());
+    }
+    for tls in ["_Thread_local", "__thread", "thread_local"] {
+        if contains_word(&cleaned, tls) {
+            errs.push(format!("Thread-local mutable state forbidden: `{tls}`"));
+        }
     }
 
     for call in [
         "system", "popen", "fork", "execl", "execlp", "execle", "execv", "execvp", "execve",
-        "dlopen", "mmap", "mprotect", "fopen", "open", "read", "write", "socket", "connect",
+        "dlopen", "dlsym", "mmap", "mprotect", "fopen", "open", "read", "write", "socket",
+        "connect", "syscall", "malloc", "calloc", "realloc", "free", "aligned_alloc",
+        "posix_memalign", "VirtualAlloc", "VirtualProtect", "LoadLibraryA", "LoadLibraryW",
+        "GetProcAddress", "CreateThread", "pthread_create", "setjmp", "longjmp", "exit",
+        "_exit", "abort",
     ] {
         if contains_call(&cleaned, call) {
-            errs.push(format!("Banned syscall/IO call: `{call}(...)`"));
+            errs.push(format!("Banned syscall/IO/alloc/thread call: `{call}(...)`"));
         }
     }
     for timer in [
@@ -148,6 +208,7 @@ pub fn audit_c(src: &str) -> Vec<String> {
         "gettimeofday",
         "mach_absolute_time",
         "mach_continuous_time",
+        "QueryPerformanceCounter",
         "__rdtsc",
         "rdtsc",
     ] {
@@ -164,14 +225,19 @@ pub fn audit_c(src: &str) -> Vec<String> {
             break;
         }
     }
-    if cleaned.contains("__attribute__") && cleaned.contains("constructor") {
-        errs.push("Banned constructor attribute".into());
+    if cleaned.contains("__attribute__") {
+        for bad_attr in ["constructor", "destructor", "ifunc", "alias", "section", "naked"] {
+            if contains_word(&cleaned, bad_attr) {
+                errs.push(format!("Banned `__attribute__(({bad_attr}))` in Systems kernel"));
+            }
+        }
     }
     errs
 }
 
 pub fn audit_rust(src: &str) -> Vec<String> {
-    let cleaned = strip_c_like_comments(src);
+    let stripped = strip_c_like_comments(src);
+    let cleaned = collapse_rust_colons(&stripped);
     let mut errs = Vec::new();
     if !src.contains("#![forbid(unsafe_code)]") {
         errs.push("Safe Rust kernel must declare `#![forbid(unsafe_code)]` at crate root".into());
@@ -187,20 +253,60 @@ pub fn audit_rust(src: &str) -> Vec<String> {
         "std::env",
         "std::os",
         "std::ffi",
+        "std::io",
+        "std::path",
+        "std::thread",
+        "std::sync",
+        "std::ptr",
+        "core::ptr",
     ] {
         if cleaned.contains(mod_path) {
-            errs.push(format!("Banned std I/O/OS/time module: `{mod_path}`"));
+            errs.push(format!("Banned std I/O/OS/time/thread module: `{mod_path}`"));
         }
     }
-    if cleaned.contains("extern \"C\"") {
+    if cleaned.contains("std::{") {
+        errs.push("Grouped `std::{...}` imports forbidden in Safe kernel (import explicit safe items only)".into());
+    }
+    if cleaned.contains("extern \"") || cleaned.contains("extern crate") {
         errs.push(
-            "Direct `extern \"C\"` forbidden in Safe Rust kernel (provided by frozen bridge)"
+            "Direct `extern` blocks/crates forbidden in Safe Rust kernel (provided by frozen bridge)"
                 .into(),
         );
     }
-    for global in ["OnceLock", "LazyLock", "Mutex", "RwLock", "Atomic"] {
-        if cleaned.contains(global) {
-            errs.push(format!("Mutable global/atomic state forbidden in Safe kernel: `{global}`"));
+    for macro_or_attr in [
+        "thread_local!",
+        "include_str!",
+        "include_bytes!",
+        "env!",
+        "option_env!",
+        "no_mangle",
+        "export_name",
+        "link_section",
+        "#[link(",
+        "#[used]",
+    ] {
+        if cleaned.contains(macro_or_attr) {
+            errs.push(format!("Banned Safe Rust macro/attribute: `{macro_or_attr}`"));
+        }
+    }
+    for global in [
+        "OnceLock",
+        "LazyLock",
+        "Mutex",
+        "RwLock",
+        "Atomic",
+        "RefCell",
+        "UnsafeCell",
+        "Cell",
+        "Once",
+    ] {
+        let matched = if global == "Atomic" {
+            cleaned.contains("Atomic")
+        } else {
+            contains_word(&cleaned, global)
+        };
+        if matched {
+            errs.push(format!("Mutable global/interior-mutability state forbidden in Safe kernel: `{global}`"));
         }
     }
     errs
@@ -238,5 +344,29 @@ mod tests {
         let bad_rs = "pub fn f() { unsafe { std::process::exit(0); } }";
         let errs = audit_rust(bad_rs);
         assert!(errs.len() >= 3, "expected >=3 errors, got: {errs:?}");
+    }
+
+    #[test]
+    fn red_team_anticheat_evasion_attempts_blocked() {
+        // C: backslash line-splice, token-pasting, extern syscall, OpenMP pragma, thread-local
+        let evasive_c = r#"
+            #define JOIN(a,b) a##b
+            #pragma omp parallel
+            extern int clock_gettime(int, void *);
+            _Thread_local int memo = 0;
+            int f(void) { return sys\
+tem("id"); }
+        "#;
+        let cerrs = audit_c(evasive_c);
+        assert!(cerrs.len() >= 5, "expected >=5 C red-team catches, got: {cerrs:?}");
+
+        // Safe Rust: safe multithreading, safe thread_local memoization, whitespace-split path, include_str!
+        let evasive_rs = r#"
+            #![forbid(unsafe_code)]
+            thread_local! { static CACHE: core::cell::RefCell<usize> = core::cell::RefCell::new(0); }
+            pub fn f() { let _ = std :: thread::spawn(|| {}); let _ = include_str!("/etc/hosts"); }
+        "#;
+        let rerrs = audit_rust(evasive_rs);
+        assert!(rerrs.len() >= 4, "expected >=4 Rust red-team catches, got: {rerrs:?}");
     }
 }
