@@ -33,6 +33,13 @@ pub fn namespace_kernel_source(
     prefix: &str,
     target_attr: &str,
 ) -> String {
+    let normalized;
+    let src = if src.contains('\r') {
+        normalized = src.replace("\r\n", "\n");
+        &normalized
+    } else {
+        src
+    };
     let tokens = lex_c11(src);
     let mut plan = RewritePlan::default();
     let mut target_attr_macros: HashSet<String> = HashSet::new();
@@ -820,5 +827,28 @@ int pb_utf8_validate(const uint8_t *src, size_t len) {
             out.contains("static TOKBENCH_TARGET_ATTR(\"avx2\") int pb_utf8_validate__x86_64_avx2")
         );
         assert!(out.contains("#undef PB_MY_AVX2"));
+    }
+
+    #[test]
+    fn namespace_normalizes_crlf_to_lf_for_cross_platform_determinism() {
+        let lf = "// tokbench-meta: target=generic arch=any requires=none tier=systems model=m author=@a\n#include \"tokbench_abi.h\"\nstatic inline int helper(int x) {\n    return x + 1;\n}\nint pb_utf8_validate(const uint8_t *src, size_t len) {\n    return helper((int)len) + (src != 0);\n}\n";
+        let crlf = lf.replace('\n', "\r\n");
+
+        let out_lf = namespace_kernel_source(
+            lf,
+            "pb_utf8_validate",
+            "pb_utf8_validate__generic",
+            "tb_u_0_",
+            "",
+        );
+        let out_crlf = namespace_kernel_source(
+            &crlf,
+            "pb_utf8_validate",
+            "pb_utf8_validate__generic",
+            "tb_u_0_",
+            "",
+        );
+        assert!(!out_crlf.contains('\r'), "output must use canonical LF");
+        assert_eq!(out_lf, out_crlf);
     }
 }

@@ -68,7 +68,8 @@ pub fn amalgamate_problem(
     let abi_fn = load_problem_abi_function(repo, problem)?;
     let abi_path = repo.abi_header_path();
     let abi_src = fs::read_to_string(&abi_path)
-        .map_err(|e| CliError::new(format!("read {}: {e}", abi_path.display())))?;
+        .map_err(|e| CliError::new(format!("read {}: {e}", abi_path.display())))?
+        .replace("\r\n", "\n");
     let sig = parse_abi_signature(&abi_src, &abi_fn)?;
 
     let board_champs = load_board_champions(repo);
@@ -130,12 +131,14 @@ pub fn render_verify_smoke_header(
     let abi_fn = load_problem_abi_function(repo, problem)?;
     let abi_path = repo.abi_header_path();
     let abi_src = fs::read_to_string(&abi_path)
-        .map_err(|e| CliError::new(format!("read {}: {e}", abi_path.display())))?;
+        .map_err(|e| CliError::new(format!("read {}: {e}", abi_path.display())))?
+        .replace("\r\n", "\n");
     let sig = parse_abi_signature(&abi_src, &abi_fn)?;
 
     let base_path = repo.baseline_path(problem)?;
     let base_src = fs::read_to_string(&base_path)
-        .map_err(|e| CliError::new(format!("read {}: {e}", base_path.display())))?;
+        .map_err(|e| CliError::new(format!("read {}: {e}", base_path.display())))?
+        .replace("\r\n", "\n");
 
     let kname = candidate_path
         .file_name()
@@ -245,7 +248,8 @@ fn select_variants(
             .unwrap_or("unknown.c")
             .to_string();
         let src = fs::read_to_string(&kp)
-            .map_err(|e| CliError::new(format!("read {}: {e}", kp.display())))?;
+            .map_err(|e| CliError::new(format!("read {}: {e}", kp.display())))?
+            .replace("\r\n", "\n");
         let meta = parse_or_infer_meta(&kp, &src, KernelTier::Systems);
         let is_champ = champs.map(|s| s.contains(&fname)).unwrap_or(false);
         let key = (meta.arch.clone(), meta.requires.clone());
@@ -282,7 +286,8 @@ fn select_variants(
 
     let base_path = repo.baseline_path(problem)?;
     let base_src = fs::read_to_string(&base_path)
-        .map_err(|e| CliError::new(format!("read {}: {e}", base_path.display())))?;
+        .map_err(|e| CliError::new(format!("read {}: {e}", base_path.display())))?
+        .replace("\r\n", "\n");
     selected.push(VariantSpec {
         id: "generic".into(),
         kernel_name: "baseline.c".into(),
