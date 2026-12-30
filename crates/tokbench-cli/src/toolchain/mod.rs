@@ -278,7 +278,7 @@ pub fn c_isa_flags(arch: &str, requires: &[String], os: &str) -> Vec<String> {
                 flags.push(flag.to_string());
             }
         }
-    } else if arch == "arm64" && os != "macos" {
+    } else if arch == "arm64" {
         let mut exts = Vec::new();
         for r in requires {
             match r.as_str() {
@@ -302,7 +302,11 @@ pub fn c_isa_flags(arch: &str, requires: &[String], os: &str) -> Vec<String> {
         exts.sort();
         exts.dedup();
         if !exts.is_empty() {
-            flags.push(format!("-march=armv8.2-a+{}", exts.join("+")));
+            if os == "macos" {
+                flags.push(format!("-mcpu=native+{}", exts.join("+")));
+            } else {
+                flags.push(format!("-march=armv8.2-a+{}", exts.join("+")));
+            }
         }
     }
     flags
@@ -423,6 +427,20 @@ mod tests {
             c_isa_flags("x86_64", &req, "linux"),
             vec!["-mavx512f", "-mavx512bw", "-mavx512vbmi2"]
         );
+    }
+
+    #[test]
+    fn arm64_isa_flag_mapping_handles_macos_virtual_and_linux() {
+        let req = vec!["neon".into(), "sha3".into(), "dotprod".into()];
+        assert_eq!(
+            c_isa_flags("arm64", &req, "macos"),
+            vec!["-mcpu=native+dotprod+sha3"]
+        );
+        assert_eq!(
+            c_isa_flags("arm64", &req, "linux"),
+            vec!["-march=armv8.2-a+dotprod+sha3"]
+        );
+        assert!(c_isa_flags("arm64", &["neon".into()], "macos").is_empty());
     }
 
     #[test]

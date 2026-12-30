@@ -655,11 +655,7 @@ fn smoke_compile_amalgamated(
     let has_optional_arm64 = meta.arch == "arm64"
         && meta.requires.iter().any(|r| r != "neon" && r != "none");
     if meta.arch == "arm64" {
-        if hw.os == "macos" && has_optional_arm64 {
-            args.push(native_cpu_flag().into());
-        } else {
-            args.extend(c_isa_flags(&meta.arch, &meta.requires, &hw.os));
-        }
+        args.extend(c_isa_flags(&meta.arch, &meta.requires, &hw.os));
     }
     args.extend([
         format!("-I{}", amalg_dir.display()),
