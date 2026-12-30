@@ -1,0 +1,280 @@
+name: CLI Cross-Platform & Multi-Arch Matrix Test
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/tokbench-cli/**"
+      - ".github/workflows/cli-matrix-test.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/tokbench-cli/**"
+      - ".github/workflows/cli-matrix-test.yml"
+  workflow_dispatch:
+    inputs:
+      kernels_ref:
+        description: "Git ref of tokbench/kernels to run E2E tests against"
+        required: false
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  native-matrix:
+    name: Native (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x86_64
+            os: ubuntu-latest
+            expected_os: linux
+            expected_arch: x86_64
+            msvc_arch: ""
+          - label: Linux ARM64
+            os: ubuntu-24.04-arm
+            expected_os: linux
+            expected_arch: arm64
+            msvc_arch: ""
+          - label: macOS ARM64
+            os: macos-15
+            expected_os: macos
+            expected_arch: arm64
+            msvc_arch: ""
+          - label: macOS x86_64
+            os: macos-15-intel
+            expected_os: macos
+            expected_arch: x86_64
+            msvc_arch: ""
+          - label: Windows x86_64
+            os: windows-latest
+            expected_os: windows
+            expected_arch: x86_64
+            msvc_arch: x64
+          - label: Windows ARM64
+            os: windows-11-arm
+            expected_os: windows
+            expected_arch: arm64
+            msvc_arch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout tokbench-platform
+        uses: actions/checkout@v4
+        with:
+          path: platform
+
+      - name: Checkout tokbench/kernels (public)
+        uses: actions/checkout@v4
+        with:
+          repository: tokbench/kernels
+          ref: ${{ inputs.kernels_ref || 'main' }}
+          path: kernels
+
+      - name: Install Rust stable toolchain (Edition 2024)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: platform/crates/tokbench-cli
+
+      - name: Setup MSVC Developer Environment (Windows)
+        if: matrix.expected_os == 'windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+
+      - name: Ensure clang is installed (Linux)
+        if: matrix.expected_os == 'linux'
+        run: |
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang llvm
+          fi
+          clang --version
+
+      - name: Ensure clang is on PATH (Windows)
+        if: matrix.expected_os == 'windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            $candidates = @(
+              "C:\Program Files\LLVM\bin",
+              "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\ARM64\bin",
+              "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Tools\Llvm\x64\bin",
+              "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\ARM64\bin",
+              "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Tools\Llvm\x64\bin",
+              "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\Llvm\ARM64\bin",
+              "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\Llvm\x64\bin"
+            )
+            foreach ($dir in $candidates) {
+              if (Test-Path (Join-Path $dir "clang.exe")) {
+                Write-Host "Adding $dir to PATH"
+                Add-Content -Path $env:GITHUB_PATH -Value $dir
+                $env:PATH = "$dir;$env:PATH"
+                break
+              }
+            }
+          }
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            choco install llvm -y --no-progress
+            Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\LLVM\bin"
+            $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
+          }
+          clang --version
+
+      - name: Run Rust unit tests (cargo test)
+        working-directory: platform/crates/tokbench-cli
+        run: cargo test --locked -- --nocapture
+
+      - name: Build release binary
+        working-directory: platform/crates/tokbench-cli
+        run: cargo build --release --locked
+
+      - name: Run E2E hardware probe, champion, new, verify, race, and check-pr
+        shell: python
+        env:
+          EXPECTED_OS: ${{ matrix.expected_os }}
+          EXPECTED_ARCH: ${{ matrix.expected_arch }}
+          MATRIX_LABEL: ${{ matrix.label }}
+        run: |
+          import json, os, pathlib, subprocess, sys
+
+          root = pathlib.Path.cwd()
+          exe = ".exe" if os.name == "nt" else ""
+          tb = root / "platform/crates/tokbench-cli/target/release" / f"tokbench{exe}"
+          kernels = root / "kernels"
+
+          def run_json(args, cwd=kernels, check=True):
+              print(f"\n>>> {tb.name} {' '.join(args)}", flush=True)
+              p = subprocess.run([str(tb), *args], cwd=cwd, capture_output=True, text=True)
+              if p.stdout:
+                  print(p.stdout, flush=True)
+              if p.stderr:
+                  print(p.stderr, file=sys.stderr, flush=True)
+              if check and p.returncode != 0:
+                  sys.exit(p.returncode)
+              return json.loads(p.stdout), p.returncode
+
+          # 1. Native Hardware Probe assertions
+          hw, _ = run_json(["probe"])
+          assert hw["os"] == os.environ["EXPECTED_OS"], f"os mismatch: {hw['os']}"
+          assert hw["arch"] == os.environ["EXPECTED_ARCH"], f"arch mismatch: {hw['arch']}"
+          assert hw["total_cores"] >= 1, f"bad total_cores: {hw}"
+          assert hw["physical_cores"] >= 1, f"bad physical_cores: {hw}"
+          assert hw["ram_gb"] > 0.0, f"ram_gb should be > 0: {hw}"
+          assert hw["cpu_model"] and not hw["cpu_model"].startswith("Unknown "), f"unresolved cpu_model: {hw}"
+          assert hw["sku_id"], f"empty sku_id: {hw}"
+          assert hw["microarch_id"], f"empty microarch_id: {hw}"
+          assert hw["isa_family_id"], f"empty isa_family_id: {hw}"
+          assert len(hw["inheritance_chain"]) == 4, f"bad inheritance_chain: {hw}"
+          assert len(hw["isa_features"]) >= 1, f"empty isa_features: {hw}"
+
+          # 2. Automatic champion resolution for all 5 Spec v1.0 problems
+          for prob in ["utf8_validate", "varint_decode", "u32_intersect", "q4_gemv", "lz4_block_decode"]:
+              ch, _ = run_json(["champion", prob])
+              assert ch["champion"]["path"], f"no champion for {prob}"
+
+          # 3. Full E2E Systems C loop: new -> verify --strict-meta -> race
+          new_c, _ = run_json([
+              "new", "utf8_validate", "ci_c_smoke",
+              "--tier", "systems", "--model", "ci-bot", "--author", "@tokbench-ci",
+          ])
+          c_path = new_c["created"]
+          ver_c, _ = run_json(["verify", "--strict-meta", c_path])
+          assert ver_c["ok"], f"C verify failed: {ver_c}"
+          race_c, _ = run_json(["race", c_path])
+          assert race_c["pairs"] == 24 and race_c["challenger_p50_ms"] > 0.0
+
+          # 4. Full E2E Safe Rust loop: new -> verify --strict-meta -> race
+          new_rs, _ = run_json([
+              "new", "utf8_validate", "ci_rs_smoke",
+              "--tier", "safe", "--model", "ci-bot", "--author", "@tokbench-ci",
+          ])
+          rs_path = new_rs["created"]
+          ver_rs, _ = run_json(["verify", "--strict-meta", rs_path])
+          assert ver_rs["ok"], f"Rust verify failed: {ver_rs}"
+          race_rs, _ = run_json(["race", rs_path])
+          assert race_rs["pairs"] == 24 and race_rs["challenger_p50_ms"] > 0.0
+
+          # 5. PR gate check (path guard + strict meta + V0 on both new kernels)
+          pr, _ = run_json(["check-pr", "--skip-race"])
+          assert pr["ok"] and not pr["path_guard_errors"], f"check-pr failed: {pr}"
+
+          # Emit GitHub Step Summary
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as f:
+                  f.write(f"### {os.environ['MATRIX_LABEL']}\n")
+                  f.write(f"- **CPU**: `{hw['cpu_model']}` (`{hw['cpu_id_raw']}`)\n")
+                  f.write(f"- **SKU / uArch / ISA**: `{hw['sku_id']}` / `{hw['microarch_id']}` / `{hw['isa_family_id']}`\n")
+                  f.write(f"- **Cores / RAM / CacheLine**: `{hw['total_cores']}T ({hw['p_cores']}P+{hw['e_cores']}E)` / `{hw['ram_gb']} GB` / `{hw['cache_line_bytes']} B`\n")
+                  f.write(f"- **ISA**: `{', '.join(hw['isa_features'])}`\n")
+                  f.write(f"- **Race C**: champ `{race_c['champion_p50_ms']} ms` vs chall `{race_c['challenger_p50_ms']} ms`\n")
+                  f.write(f"- **Race Safe Rust**: champ `{race_rs['champion_p50_ms']} ms` vs chall `{race_rs['challenger_p50_ms']} ms`\n\n")
+
+  linux-emulated-arches:
+    name: Linux Emulated (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux RISC-V 64
+            target: riscv64gc-unknown-linux-gnu
+            expected_arch: riscv64
+            apt_gcc: gcc-riscv64-linux-gnu
+            linker: riscv64-linux-gnu-gcc
+            cc_env: CC_riscv64gc_unknown_linux_gnu
+            qemu_bin: qemu-riscv64
+            sysroot: /usr/riscv64-linux-gnu
+          - label: Linux PowerPC64LE
+            target: powerpc64le-unknown-linux-gnu
+            expected_arch: powerpc64
+            apt_gcc: gcc-powerpc64le-linux-gnu
+            linker: powerpc64le-linux-gnu-gcc
+            cc_env: CC_powerpc64le_unknown_linux_gnu
+            qemu_bin: qemu-ppc64le
+            sysroot: /usr/powerpc64le-linux-gnu
+          - label: Linux s390x
+            target: s390x-unknown-linux-gnu
+            expected_arch: s390x
+            apt_gcc: gcc-s390x-linux-gnu
+            linker: s390x-linux-gnu-gcc
+            cc_env: CC_s390x_unknown_linux_gnu
+            qemu_bin: qemu-s390x
+            sysroot: /usr/s390x-linux-gnu
+    steps:
+      - name: Checkout tokbench-platform
+        uses: actions/checkout@v4
+
+      - name: Install Rust target (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cross-compiler & QEMU user-mode emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.apt_gcc }} qemu-user
+
+      - name: Cross-compile & run unit tests under QEMU
+        working-directory: crates/tokbench-cli
+        run: |
+          TARGET_UPPER=$(echo "${{ matrix.target }}" | tr '[:lower:]-' '[:upper:]_')
+          export "${{ matrix.cc_env }}=${{ matrix.linker }}"
+          export "CARGO_TARGET_${TARGET_UPPER}_LINKER=${{ matrix.linker }}"
+          export "CARGO_TARGET_${TARGET_UPPER}_RUNNER=${{ matrix.qemu_bin }} -L ${{ matrix.sysroot }}"
+          cargo test --locked --target ${{ matrix.target }}
+          cargo build --release --locked --target ${{ matrix.target }}
+          PROBE_JSON=$(${{ matrix.qemu_bin }} -L ${{ matrix.sysroot }} target/${{ matrix.target }}/release/tokbench probe)
+          echo "$PROBE_JSON"
+          python3 -c '
+          import json, sys
+          hw = json.loads(sys.argv[1])
+          assert hw["os"] == "linux", hw
+          assert hw["arch"] == sys.argv[2], hw
+          assert hw["sku_id"] and hw["inheritance_chain"], hw
+          ' "$PROBE_JSON" "${{ matrix.expected_arch }}"

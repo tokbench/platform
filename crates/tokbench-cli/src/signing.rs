@@ -16,9 +16,9 @@ pub fn generate_keypair(out_dir: &Path) -> Result<(String, String), String> {
     let verifying = signing.verifying_key();
     let priv_hex = hex::encode(signing.to_bytes());
     let pub_hex = hex::encode(verifying.to_bytes());
-    fs::write(out_dir.join("peakbench_signing.key"), &priv_hex)
+    fs::write(out_dir.join("tokbench_signing.key"), &priv_hex)
         .map_err(|e| format!("write private key failed: {e}"))?;
-    fs::write(out_dir.join("peakbench_signing.pub"), &pub_hex)
+    fs::write(out_dir.join("tokbench_signing.pub"), &pub_hex)
         .map_err(|e| format!("write public key failed: {e}"))?;
     Ok((priv_hex, pub_hex))
 }

@@ -302,7 +302,7 @@ pub fn run_signed_dylib(problem: &str, tier: &str, kernel_name: &str, lib_path: 
                 "{\"event\":\"burst_sample\",\"sku\":\"apple_m3_pro_arm64\",\"problem\":\"q4_gemv\",\"tier\":\"systems\",\"peak_ns\":",
                 "\"cold_ns\":1750834,\"cv_pct\":4.21,\"isa\":[\"AdvSIMD\",\"FEAT_DotProd\",\"FEAT_FP16\"],\"verified\":\"V4\"}\n",
                 "{\"event\":\"ab_vote\",\"ratio\":1.142,\"pairs\":20,\"ci95\":[1.12,1.16],\"node\":\"ap-northeast-2\",\"ok\":true}\n",
-                "2026-12-30T14:00:00Z INFO peakbench::race champion=apple_m3_pro_neon_sdot8 challenger=rev3 status=promoted\n",
+                "2026-12-30T14:00:00Z INFO tokbench::race champion=apple_m3_pro_neon_sdot8 challenger=rev3 status=promoted\n",
                 "{\"payload\":\"0000000000000000\",\"hash\":\"e3b0c44298fc1c149afbf4c8996fb924\",\"seq\":",
             ];
             let mut seq = 1000u32;
