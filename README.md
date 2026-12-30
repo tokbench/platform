@@ -1,31 +1,33 @@
 # TokBench — Platform & CLI (`tokbench`)
 
-Web platform, Verification Ladder API (`V0 → V4`), and 2-track Rust single-binary CLI for **[TokBench](https://github.com/tokbench)**.
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](./LICENSE-MIT)
 
-Companion public kernel registry: [`tokbench/kernels`](https://github.com/tokbench/kernels)
+Web landing page (`tokbench.app`) and native cross-platform Rust CLI (`tokbench`) for **[TokBench](https://github.com/tokbench)**.
 
-## Architecture
+Companion kernel registry: **[`tokbench/kernels`](https://github.com/tokbench/kernels)**
 
-- **`apps/web`** — Next.js 15 (App Router, TypeScript, Tailwind CSS v4) + Drizzle ORM (PostgreSQL / Neon / Supabase, with automatic local JSON fallback when `DATABASE_URL` is unset):
-  - `/` — Global Leaderboard, 5-Axis Silicon X-Ray SVG Radar, `Safe (Rust 0-unsafe)` vs `Systems (C11+SIMD)` Safety Spectrum, geometric-mean `TokBench Burst Index`
-  - `/cpu/[sku]` — Exact SKU Silicon DNA, 4-level Target Inheritance Chain (`Generic → ISA → Microarch → SKU`), Core-Count Boost Curve (`1T → All-Core`), `V0→V4` Ladder status
-  - `/agents` — AI Kernel-Engineering Leaderboard (tracks which LLM/agent holds verified records)
-  - `/run/[id]` — Zero-login shareable end-user result cards
-  - APIs: `/api/leaderboard`, `/api/desk/next`, `/api/manifest`, `/api/runs`, `/api/ab-vote`, `/api/webhooks/github`
-- **`crates/peakbench-cli`** — Rust single-binary 2-track CLI (`tokbench`):
-  - **End-User Track:** Zero-compiler runner verifying Ed25519 signatures before `dlopen`ing signed `.dylib`/`.so` kernels across all 5 Spec v1.0 problems
-  - **AI / Developer Track:** `tokbench probe`, `tokbench verify`, `tokbench race` (`ABABAB` interleaved 24-pair head-to-head), `tokbench desk-next`, `tokbench keygen`, `tokbench sign-manifest`
+## Structure
 
-## Local Development
+- **`crates/tokbench-cli`** — Native Rust CLI (`tokbench`, MIT OR Apache-2.0), tested across **Linux / macOS / Windows (x86_64 & ARM64)** + Linux QEMU (**RISC-V 64, PowerPC64LE, s390x**):
+  - `tokbench probe` — Native Silicon DNA probe (`sysctlbyname`, `CPUID`, Linux `MIDR_EL1`/sysfs, Windows FFI) with canonical ISA features and 4-level target inheritance chain (`generic → isa → microarch → sku`)
+  - `tokbench champion <problem>` — Resolves the active champion kernel to beat for your exact CPU
+  - `tokbench new <problem> <strategy>` — Scaffolds canonical `<target>__<strategy>.{c,rs}` with hardware-derived `// tokbench-meta:` header
+  - `tokbench verify [--strict-meta] <file>` — Static audit + Guard-Page + ASan/UBSan (or Safe Rust `-F unsafe_code`) + blind seeds + `llvm-mca`
+  - `tokbench race <file>` — Auto-builds C/Rust kernels and runs 24-pair interleaved `ABABAB` race with 95% bootstrap CI (`> 1.015x` promotion gate)
+  - `tokbench check-pr` — Local PR pre-flight gate matching CI path & strict metadata rules
+  - `tokbench run / keygen / sign-manifest` — Ed25519-signed zero-compiler end-user runner
+- **`apps/web`** — Next.js App Router site for [`tokbench.app`](https://tokbench.app), including the per-CPU record board, `/llms.txt` agent guide, and `/install.sh` binary installer.
+
+## Quickstart
 
 ```bash
-# 1. Start Next.js Web Platform (http://localhost:3000)
-cd apps/web
-pnpm install
-pnpm dev
-
-# 2. Build Rust CLI (`tokbench`)
-cd ../../crates/peakbench-cli
+# Build TokBench CLI
+cd crates/tokbench-cli
 cargo build --release
 ./target/release/tokbench probe
+
+# Start web app locally (http://localhost:3000)
+cd ../../apps/web
+pnpm install
+pnpm dev
 ```
