@@ -2,10 +2,63 @@
 
 :root {
   color-scheme: dark;
+  --bg-canvas: #05070b;
+  --bg-panel: #0b0e15;
+  --bg-elevated: #111622;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-bright: rgba(255, 255, 255, 0.16);
+}
+
+html {
+  background-color: var(--bg-canvas);
+  scroll-behavior: smooth;
 }
 
 body {
-  background-color: #090c12;
-  color: #e6edf7;
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, system-ui, sans-serif;
+  background-color: var(--bg-canvas);
+  color: #edf2f7;
+  font-family: var(--font-inter), -apple-system, BlinkMacSystemFont, sans-serif;
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -15%, rgba(56, 189, 248, 0.12), transparent 65%),
+    radial-gradient(ellipse 55% 40% at 85% 10%, rgba(16, 185, 129, 0.08), transparent 60%),
+    linear-gradient(to right, rgba(255, 255, 255, 0.022) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.022) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 48px 48px, 48px 48px;
+  background-attachment: fixed;
+}
+
+.font-display {
+  font-family: var(--font-space), var(--font-inter), sans-serif;
+}
+
+.font-mono {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.glass-panel {
+  background: linear-gradient(180deg, rgba(17, 22, 34, 0.86) 0%, rgba(10, 13, 21, 0.92) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 16px 40px -24px rgba(0, 0, 0, 0.9);
+}
+
+.glass-panel-hover {
+  transition: border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.glass-panel-hover:hover {
+  border-color: rgba(56, 189, 248, 0.32);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 20px 44px -20px rgba(14, 165, 233, 0.25);
+}
+
+@keyframes pulse-soft {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(0.92); }
+}
+
+.animate-pulse-soft {
+  animation: pulse-soft 2.2s ease-in-out infinite;
 }
