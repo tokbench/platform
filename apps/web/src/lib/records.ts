@@ -46,42 +46,7 @@ export type BoardData = {
 };
 
 export const CHIPS: Chip[] = [
-  {
-    name: "Apple M3 Pro",
-    sku_id: "apple_m3_pro_6p6e_arm64",
-    records: {
-      utf8_validate: {
-        ms: 0.16,
-        baseline_ms: 4.99,
-        holder: "TokBench",
-        kernel: "apple_m3_pro_6p6e_arm64__neon_unroll64.c",
-      },
-      q4_gemv: {
-        ms: 0.32,
-        baseline_ms: 1.63,
-        holder: "TokBench",
-        kernel: "apple_m3_pro_neon_sdot4.c",
-      },
-      lz4_block_decode: {
-        ms: 0.13,
-        baseline_ms: 0.5,
-        holder: "TokBench",
-        kernel: "apple_m3_pro_wildcopy.c",
-      },
-      varint_decode: {
-        ms: 0.6,
-        baseline_ms: 2.26,
-        holder: "TokBench",
-        kernel: "apple_m3_pro_neon_dual16.c",
-      },
-      u32_intersect: {
-        ms: 0.52,
-        baseline_ms: 1.5,
-        holder: "TokBench",
-        kernel: "apple_m3_pro_neon_branchless.c",
-      },
-    },
-  },
+  { name: "Apple M3 Pro", sku_id: null, records: {} },
   { name: "Apple M4", sku_id: null, records: {} },
   { name: "AMD Ryzen 9 9950X", sku_id: null, records: {} },
   { name: "Intel Core Ultra 9 285K", sku_id: null, records: {} },

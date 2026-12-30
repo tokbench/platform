@@ -106,9 +106,9 @@ export default function Home() {
             <div className="mb-9 grid items-end gap-5 lg:grid-cols-[1fr_500px] lg:gap-15">
               <h2 className={HEADING}>Hold the record for your CPU</h2>
               <p className="max-w-[560px] text-[19px] leading-[1.42] sm:text-[20px]">
-                Every chip has its own records, and so far only the Apple M3
-                Pro has any. Post the fastest verified answer for yours and
-                your name stays up until it’s beaten.
+                Every chip has its own records, and every slot is open. Post the
+                fastest verified answer for yours and your name stays up until
+                it’s beaten.
               </p>
             </div>
             <RecordBoard />
