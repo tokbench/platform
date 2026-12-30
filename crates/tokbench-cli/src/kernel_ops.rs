@@ -1060,18 +1060,22 @@ pub fn cmd_verify(
         let opt_bin = tmp.path().join(format!("v_opt{}", exe_suffix()));
         let isa_flags = c_isa_flags(&meta.arch, &meta.requires, &hw.os);
 
-        // Stage 1: ASan + UBSan + Guard Page (on Windows, falls back to -O1 -g + VirtualProtect Guard Page if ASan runtime is absent)
+        // Stage 1: ASan + UBSan + Guard Page on POSIX; on Windows clang -fsanitize=address dynamically links
+        // clang_rt.asan_dynamic-*.dll (typically not on PATH), so run -O1 -g + hardware VirtualProtect guard pages.
         let mut c1_args = vec![
             "-std=c11".into(),
             "-O1".into(),
             "-g".into(),
             native_cpu_flag().into(),
-            "-fsanitize=address,undefined".into(),
-            "-fno-sanitize-recover=all".into(),
-            "-fno-omit-frame-pointer".into(),
         ];
         if cfg!(target_os = "windows") {
             c1_args.push("-D_CRT_SECURE_NO_WARNINGS".into());
+        } else {
+            c1_args.extend([
+                "-fsanitize=address,undefined".into(),
+                "-fno-sanitize-recover=all".into(),
+                "-fno-omit-frame-pointer".into(),
+            ]);
         }
         c1_args.extend(isa_flags.clone());
         c1_args.extend([
@@ -1084,27 +1088,7 @@ pub fn cmd_verify(
             c1_args.push("-lm".into());
         }
         c1_args.extend(["-o".into(), san_bin.display().to_string()]);
-        let mut c1 = run_cc_with_native_fallback(&cc, &c1_args)?;
-        if !c1.status.success() && cfg!(target_os = "windows") {
-            warnings.push("ASan/UBSan runtime unavailable on Windows toolchain; running -O1 -g + VirtualProtect guard-page check".into());
-            let mut fallback_args = vec![
-                "-std=c11".into(),
-                "-O1".into(),
-                "-g".into(),
-                native_cpu_flag().into(),
-                "-D_CRT_SECURE_NO_WARNINGS".into(),
-            ];
-            fallback_args.extend(isa_flags.clone());
-            fallback_args.extend([
-                format!("-I{}", core_dir.display()),
-                format!("-I{}", pdir.display()),
-                verifier_c.display().to_string(),
-                resolved.display().to_string(),
-                "-o".into(),
-                san_bin.display().to_string(),
-            ]);
-            c1 = run_cc_with_native_fallback(&cc, &fallback_args)?;
-        }
+        let c1 = run_cc_with_native_fallback(&cc, &c1_args)?;
         if !c1.status.success() {
             return Ok(VerifyOutput {
                 ok: false,
@@ -1124,11 +1108,16 @@ pub fn cmd_verify(
             .output()
             .map_err(|e| format!("run v_san: {e}"))?;
         if !r1.status.success() {
-            let msg = format!(
+            let mut msg = format!(
                 "{}{}",
                 String::from_utf8_lossy(&r1.stderr),
                 String::from_utf8_lossy(&r1.stdout)
-            );
+            )
+            .trim()
+            .to_string();
+            if msg.is_empty() {
+                msg = format!("v_san exited with {}", r1.status);
+            }
             return Ok(VerifyOutput {
                 ok: false,
                 problem,
@@ -1139,7 +1128,7 @@ pub fn cmd_verify(
                 rung: "V0".into(),
                 v1: None,
                 warnings,
-                errors: vec![msg.trim().to_string()],
+                errors: vec![msg],
             });
         }
 
@@ -1332,11 +1321,13 @@ pub fn cmd_verify(
     ]);
     if cfg!(target_os = "windows") {
         c3_args.extend([
+            "-lsynchronization".into(),
             "-lws2_32".into(),
             "-luserenv".into(),
             "-lbcrypt".into(),
             "-lntdll".into(),
             "-ladvapi32".into(),
+            "-lkernel32".into(),
         ]);
     } else {
         c3_args.extend(["-lm".into(), "-lpthread".into(), "-ldl".into()]);
