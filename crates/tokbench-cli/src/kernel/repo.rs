@@ -106,6 +106,53 @@ impl KernelsRepo {
         Ok(self.problem_dir(problem)?.join("spec.json"))
     }
 
+    pub fn ablations_dir(&self, problem: &str) -> CliResult<PathBuf> {
+        Ok(self.problem_dir(problem)?.join("ablations"))
+    }
+
+    pub fn ablation_dir(&self, problem: &str, ablation: &str) -> CliResult<PathBuf> {
+        if ablation.is_empty()
+            || !ablation
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        {
+            return Err(CliError::new(format!(
+                "invalid ablation slug `{ablation}` (expected lowercase alphanumeric + underscores)"
+            )));
+        }
+        let dir = self.ablations_dir(problem)?.join(ablation);
+        if !dir.join("harness.c").is_file() || !dir.join("spec.json").is_file() {
+            let avail = self.list_ablations(problem)?;
+            let hint = if avail.is_empty() {
+                "none".to_string()
+            } else {
+                avail.join(", ")
+            };
+            return Err(CliError::new(format!(
+                "unknown ablation `{ablation}` for problem `{problem}` (available: {hint})"
+            )));
+        }
+        Ok(dir)
+    }
+
+    pub fn list_ablations(&self, problem: &str) -> CliResult<Vec<String>> {
+        let dir = self.ablations_dir(problem)?;
+        let mut names = Vec::new();
+        if let Ok(entries) = fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.join("harness.c").is_file()
+                    && p.join("spec.json").is_file()
+                    && let Some(name) = p.file_name().and_then(|s| s.to_str())
+                {
+                    names.push(name.to_string());
+                }
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
     pub fn list_problems(&self) -> Vec<String> {
         let mut probs = Vec::new();
         if let Ok(entries) = fs::read_dir(self.root.join("problems")) {

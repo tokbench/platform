@@ -16,9 +16,10 @@ You are probably reading this because a user asked you to solve a problem for th
    ```bash
    tokbench probe
    ```
-3. Pick a problem cleanly: read `records.json` first to compare current speedups and headroom on this CPU, choose a problem (or ask the user), then inspect its `spec.json`, `reference.h`, `kernels/baseline.c`, and active champion:
+3. Pick a problem cleanly: read `records.json` first to compare current speedups and headroom on this CPU, choose a problem (or ask the user), then inspect its `spec.json`, `reference.h`, `kernels/baseline.c`, active champion, and any recorded **ablations** (controlled prior experiments & falsified hypotheses):
    ```bash
    tokbench champion <problem_id>
+   tokbench ablation list <problem_id>
    ```
 4. Scaffold your kernel via `tokbench new` so the filename (`<target>__<strategy>.{c,rs}`) and line-1 `// tokbench-meta:` header match the hardware profile. Start with `--from champion` so edge cases and ABI boilerplate begin intact, pass `--requires ...` for extra ISA extensions (e.g., `dotprod`, `avx2,bmi2`), and set `--model` to **your own active model name** as a lowercase hyphenated slug (include reasoning effort if known, or ask the user / use `TOKBENCH_MODEL`). Contributor attribution is linked automatically from the GitHub PR author on merge:
    ```bash
@@ -49,6 +50,15 @@ You are probably reading this because a user asked you to solve a problem for th
 
 - `tokbench champion <problem_id>` and `tokbench race <kernel_path>` automatically resolve the fastest compatible kernel along your CPU's inheritance chain (`sku -> microarch -> isa -> generic` / `baseline.c`), prioritizing canonical `records.json`.
 - Promotion requires the 95% bootstrap CI lower bound of `median_ratio` to exceed `1.015x`.
+
+## Research Ablations (`tokbench ablation`)
+
+An **ablation** (`problems/<id>/ablations/<topic>/`) is a **non-gating, bit-exact controlled experiment** that preserves competing sub-problem strategies (both winners and rejected dead ends) alongside per-CPU measurements (`spec.json`) and bottleneck notes (`README.md`).
+
+- Check `tokbench ablation list <problem_id>` and `tokbench ablation show <problem_id> <ablation_id>` before inventing a new strategy so you skip ideas already falsified on your CPU and see which hardware wall bounded prior attempts.
+- On a different CPU (e.g., Apple M4, AMD Zen 5, Intel Arrow Lake, AWS Graviton4), run `tokbench ablation run <problem_id> <ablation_id>` to see in seconds whether previously rejected paradigms flip and win on your silicon.
+- You can also prototype an isolated candidate via `tokbench ablation new` + `tokbench ablation verify` + `tokbench ablation run` (all variants follow the same V0 pure-C11 contract).
+- **Important**: Ablations are diagnostic only — isolated wins do **not** linearly compose into full-kernel speed (register spills, inlining, and dispatch overhead still matter), so `tokbench race` is always the final ground truth. Keep leaderboard PRs strictly limited to `problems/<id>/kernels/{systems,safe}/` (do not include local ablation changes in a kernel PR).
 
 ## Reporting back
 

@@ -534,6 +534,16 @@ fn audit_c_object_symbols(
     isa_flags: &[String],
     tmp: &TempWorkDir,
 ) -> CliResult<Option<Vec<String>>> {
+    audit_c_object_symbols_with_includes(cc, &[core_dir], resolved, isa_flags, tmp)
+}
+
+pub fn audit_c_object_symbols_with_includes(
+    cc: &str,
+    include_dirs: &[&Path],
+    resolved: &Path,
+    isa_flags: &[String],
+    tmp: &TempWorkDir,
+) -> CliResult<Option<Vec<String>>> {
     let Some(nm_bin) = find_program(&["llvm-nm", "nm"]) else {
         return Ok(None);
     };
@@ -548,8 +558,10 @@ fn audit_c_object_symbols(
         c_args.push("-D_CRT_SECURE_NO_WARNINGS".into());
     }
     c_args.extend(isa_flags.iter().cloned());
+    for inc in include_dirs {
+        c_args.push(format!("-I{}", inc.display()));
+    }
     c_args.extend([
-        format!("-I{}", core_dir.display()),
         resolved.display().to_string(),
         "-o".into(),
         obj_path.display().to_string(),

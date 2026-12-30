@@ -2,6 +2,7 @@ use crate::commands::{dev, distribution, print_json};
 use crate::error::{CliError, CliResult};
 use crate::hardware::probe_hardware;
 use crate::kernel::repo::KernelsRepo;
+use crate::toolchain::ablation;
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 
@@ -119,6 +120,12 @@ enum Commands {
         timeout_secs: Option<u64>,
     },
 
+    /// [Agent/Research] Manage and run non-gating controlled ablations (`problems/<id>/ablations/`)
+    Ablation {
+        #[command(subcommand)]
+        cmd: AblationCommands,
+    },
+
     /// [Maintainer/CI] Generate or drift-check stb-style single-header libraries (`dist/tokbench_*.h`)
     Amalgamate {
         #[arg(long)]
@@ -183,6 +190,92 @@ enum Commands {
         /// Override destination binary path instead of replacing the running executable
         #[arg(long)]
         install_path: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AblationCommands {
+    /// List available ablations, their variants, and recorded CPU SKUs
+    List {
+        #[arg(long)]
+        kernels_dir: Option<PathBuf>,
+        /// Optional problem ID filter (defaults to all problems)
+        problem: Option<String>,
+    },
+
+    /// Show full ablation spec, recorded per-SKU results, and variant hypotheses
+    Show {
+        #[arg(long)]
+        kernels_dir: Option<PathBuf>,
+        /// Problem ID (e.g. u32_intersect)
+        problem: String,
+        /// Ablation ID (e.g. balanced_simd)
+        ablation: String,
+    },
+
+    /// Scaffold a new pure-C11 variant under `problems/<problem>/ablations/<ablation>/variants/`
+    New {
+        #[arg(long)]
+        kernels_dir: Option<PathBuf>,
+        /// Problem ID
+        problem: String,
+        /// Ablation ID
+        ablation: String,
+        /// Short lowercase variant slug (e.g. 4u16_prefetch, avx2_4x4)
+        variant: String,
+        /// Target arch (`arm64`, `x86_64`, or `any` for portable; defaults to host arch)
+        #[arg(long)]
+        arch: Option<String>,
+        /// Comma-separated required ISA features (e.g. `neon`, `avx2`, or `none`)
+        #[arg(long)]
+        requires: Option<String>,
+        /// Short hypothesis describing the variable/paradigm tested by this variant
+        #[arg(long)]
+        hypothesis: Option<String>,
+        /// Seed initial code from an existing variant name (e.g. `4u16_addp`) or file path
+        #[arg(long)]
+        from: Option<String>,
+        /// Overwrite existing variant file if it already exists
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Run V0 static/symbol audit + ASan/UBSan bit-exact verification on ablation variants
+    Verify {
+        #[arg(long)]
+        kernels_dir: Option<PathBuf>,
+        /// Problem ID
+        problem: String,
+        /// Ablation ID
+        ablation: String,
+        /// Comma-separated subset of variant names to verify
+        #[arg(long)]
+        only: Option<String>,
+        /// Static-audit and skip host execution for variants targeting another arch/ISA
+        #[arg(long)]
+        skip_incompatible_arch: bool,
+        /// Per-variant verification timeout in seconds (default: 60s; 0 = unlimited)
+        #[arg(long)]
+        timeout_secs: Option<u64>,
+    },
+
+    /// Audit, compile, and run interleaved comparison across host-compatible ablation variants
+    Run {
+        #[arg(long)]
+        kernels_dir: Option<PathBuf>,
+        /// Problem ID
+        problem: String,
+        /// Ablation ID
+        ablation: String,
+        /// Comma-separated subset of variant names to run
+        #[arg(long)]
+        only: Option<String>,
+        /// Upsert this host SKU's measured results into the ablation's `spec.json`
+        #[arg(long)]
+        record: bool,
+        /// Harness execution timeout in seconds (default: 120s; 0 = unlimited)
+        #[arg(long)]
+        timeout_secs: Option<u64>,
     },
 }
 
@@ -342,6 +435,106 @@ pub fn dispatch() -> CliResult<()> {
                 Err(CliError::new("PR check failed (see JSON report above)"))
             }
         }
+        Commands::Ablation { cmd } => match cmd {
+            AblationCommands::List {
+                kernels_dir,
+                problem,
+            } => {
+                let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
+                let hw = probe_hardware();
+                let out = ablation::run_list(&repo, &hw, problem.as_deref())?;
+                print_json(&out)
+            }
+            AblationCommands::Show {
+                kernels_dir,
+                problem,
+                ablation: abl,
+            } => {
+                let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
+                let hw = probe_hardware();
+                let out = ablation::run_show(&repo, &hw, &problem, &abl)?;
+                print_json(&out)
+            }
+            AblationCommands::New {
+                kernels_dir,
+                problem,
+                ablation: abl,
+                variant,
+                arch,
+                requires,
+                hypothesis,
+                from,
+                force,
+            } => {
+                let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
+                let hw = probe_hardware();
+                let out = ablation::run_new(
+                    &repo,
+                    &hw,
+                    ablation::NewAblationVariantRequest {
+                        problem: &problem,
+                        ablation: &abl,
+                        variant: &variant,
+                        arch: arch.as_deref(),
+                        requires: requires.as_deref(),
+                        hypothesis: hypothesis.as_deref(),
+                        from: from.as_deref(),
+                        force,
+                    },
+                )?;
+                print_json(&out)
+            }
+            AblationCommands::Verify {
+                kernels_dir,
+                problem,
+                ablation: abl,
+                only,
+                skip_incompatible_arch,
+                timeout_secs,
+            } => {
+                let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
+                let hw = probe_hardware();
+                let out = ablation::run_verify(
+                    &repo,
+                    &hw,
+                    &problem,
+                    &abl,
+                    only.as_deref(),
+                    skip_incompatible_arch,
+                    timeout_secs,
+                )?;
+                print_json(&out)?;
+                if out.ok {
+                    Ok(())
+                } else {
+                    Err(CliError::new(format!(
+                        "ablation verification failed for {} of {} variant(s)",
+                        out.failed, out.total
+                    )))
+                }
+            }
+            AblationCommands::Run {
+                kernels_dir,
+                problem,
+                ablation: abl,
+                only,
+                record,
+                timeout_secs,
+            } => {
+                let repo = KernelsRepo::discover(kernels_dir.as_deref())?;
+                let hw = probe_hardware();
+                let out = ablation::run_ablation(
+                    &repo,
+                    &hw,
+                    &problem,
+                    &abl,
+                    only.as_deref(),
+                    record,
+                    timeout_secs,
+                )?;
+                print_json(&out)
+            }
+        },
         Commands::Amalgamate {
             kernels_dir,
             problems,

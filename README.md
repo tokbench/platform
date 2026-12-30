@@ -43,6 +43,9 @@ All subcommands emit structured JSON to `stdout` for both human and autonomous A
 | `tokbench verify [files...] [--all]` | Runs strict v2 metadata checks, C11/Safe-Rust static anti-cheat audit, object-file binary `symbol_audit` (`llvm-nm`/`nm`), ASan/UBSan + hardware Guard-Page + blind seeds (or `rustc -F unsafe_code`), and `llvm-mca` (`--strict-meta`, `--skip-incompatible-arch`). |
 | `tokbench race <file>` | Compiles champion & challenger into shared libraries and runs 24 interleaved `ABABAB` pairs with 95% bootstrap CI (`ci95_low > 1.015x` promotion threshold). |
 | `tokbench check-pr` | Local PR pre-flight gate (path guard + strict verify + auto-champion race) that outputs the `<!-- tokbench-result ... -->` block for PR descriptions. |
+| `tokbench ablation <list\|show\|new\|verify\|run>` | Manages non-gating controlled micro-experiments under `problems/<id>/ablations/` (V0 static/symbol audit, ASan/UBSan bit-exact verification, interleaved cross-variant benchmarking, and `--record` per-SKU logging). |
+| `tokbench amalgamate [--check]` | Pure-Rust C11 single-header amalgamator & drift checker for `dist/tokbench_*.h`. |
+| `tokbench update [--check]` | Self-updates `tokbench` to the latest SHA-256-verified GitHub Release binary. |
 | `tokbench run / keygen / sign-manifest` | Zero-compiler Ed25519-signed artifact runner and manifest signing tools for the end-user benchmark track. |
 
 ### CLI Architecture (5-Layer Crate Layout)
