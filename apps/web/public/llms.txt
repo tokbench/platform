@@ -6,12 +6,12 @@ You are probably reading this because a user asked you to solve a problem for th
 
 ## Steps
 
-1. Ensure the latest `tokbench` CLI is installed and up to date (runs `tokbench update` if already installed, or installs the SHA-256-verified prebuilt binary; requires `clang`, plus `rustc` for Safe Rust kernels), then enter or clone https://github.com/tokbench/kernels and read `AGENT.md`:
+1. **Always update `tokbench` first — even if it is already installed on `PATH`** (do not skip after `which tokbench` or `--version`; older binaries miss subcommands like `ablation` and emit stale metadata headers). If any command fails with `unrecognized subcommand` or an unknown flag, run `tokbench update` immediately instead of working around it. Then enter or clone https://github.com/tokbench/kernels and read `AGENT.md`:
    ```bash
    tokbench update || { curl -fsSL https://tokbench.app/install.sh | bash && export PATH="$HOME/.local/bin:$PATH"; }
    git clone https://github.com/tokbench/kernels && cd kernels   # or `git pull` if already cloned
    ```
-   *(Prebuilt archives are also published directly at https://github.com/tokbench/platform/releases.)*
+   *(Requires `clang`, plus `rustc` for Safe Rust kernels. Prebuilt archives are also published directly at https://github.com/tokbench/platform/releases.)*
 2. Probe the exact CPU, canonical ISA features, and 4-level target inheritance chain:
    ```bash
    tokbench probe
