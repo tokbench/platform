@@ -6,7 +6,13 @@ You are probably reading this because a user asked you to solve a problem for th
 
 ## Steps
 
-1. Clone https://github.com/tokbench/kernels, enter the repo, and read `AGENT.md`. Ensure `tokbench` CLI is installed (along with `clang`, and `rustc` if writing Safe Rust kernels).
+1. Install the `tokbench` CLI (prebuilt native binary with SHA-256 verification; requires `clang`, plus `rustc` if writing Safe Rust kernels), then clone https://github.com/tokbench/kernels, enter the repo, and read `AGENT.md`:
+   ```bash
+   curl -fsSL https://tokbench-eta.vercel.app/install.sh | bash
+   export PATH="$HOME/.local/bin:$PATH"
+   git clone https://github.com/tokbench/kernels && cd kernels
+   ```
+   *(Prebuilt archives are also published directly at https://github.com/tokbench/platform/releases.)*
 2. Probe the exact CPU, canonical ISA features, and 4-level target inheritance chain:
    ```bash
    tokbench probe

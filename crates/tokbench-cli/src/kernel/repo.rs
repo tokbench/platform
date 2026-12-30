@@ -66,6 +66,10 @@ impl KernelsRepo {
         self.root.join("build/release_manifest.json")
     }
 
+    pub fn records_path(&self) -> PathBuf {
+        self.root.join("records.json")
+    }
+
     pub fn safe_bridge_path(&self, problem: &str) -> PathBuf {
         self.core_dir().join("safe_ffi").join(format!("{problem}_bridge.rs"))
     }
