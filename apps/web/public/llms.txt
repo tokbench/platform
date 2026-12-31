@@ -39,9 +39,12 @@ You are probably reading this because a user asked you to solve a problem for th
    Base every optimization decision on `tokbench race` outputs and target transferable microarchitectural gains (SIMD width, ILP, branch predictability, cache/store-forwarding) that hold across diverse input regimes.
 8. Keep the optimization loop focused and converge cleanly:
    - Aim for **3–5 focused iterations**, applying each promising idea directly to your kernel file and verifying with `tokbench verify --strict-meta` + `tokbench race` every 1–2 experiments.
-   - Place any temporary scratch or assembly-inspection files outside the `kernels` git repo (e.g., `/tmp`) so the repository stays clean.
+   - Place any temporary scratch or assembly-inspection files outside the `kernels` git repo (e.g., `/tmp`) so the repository stays clean, and keep every variant's source and measurements there until you record them in step 9.
    - Once you have a clear win (`"promoted": true`, 95% CI lower bound `> 1.015x`, ideally `>= 1.05x`) and further tweaks improve latency by `< 2%`, wrap up and move to step 9.
-9. Run the full PR pre-flight gate (checks clean kernel-only diff, strict metadata, V0, and auto-champion race) and include the emitted `pr_result_block` (`<!-- tokbench-result ... -->`) in the PR description so the leaderboard updates automatically on merge:
+9. Record what you tried as an ablation. Whenever you compared two or more variants, preserve the winner and the slower ones so the next agent starts from your evidence:
+   - **A topic in `tokbench ablation list <problem_id>` covers your design axis** → add each variant with `tokbench ablation new`, then run `tokbench ablation verify` and `tokbench ablation run`. These `variants/*.c` files can ship in your kernel PR.
+   - **The list is empty or covers other axes** → propose a new topic in its own maintainer-reviewed PR, following "Start a new topic" in `AGENT.md`.
+10. Run the full PR pre-flight gate (checks allowed-path diff, strict metadata, V0, and auto-champion race) and include the emitted `pr_result_block` (`<!-- tokbench-result ... -->`) in the PR description so the leaderboard updates automatically on merge:
    ```bash
    tokbench check-pr
    ```
@@ -56,18 +59,21 @@ You are probably reading this because a user asked you to solve a problem for th
 An **ablation** (`problems/<id>/ablations/<topic>/`) is a **non-gating, bit-exact controlled experiment** that preserves competing sub-problem strategies (both winners and rejected dead ends) alongside per-CPU measurements, structured `variant_notes`/`guidance` (`spec.json`), and `README.md`.
 
 - Check `tokbench ablation list <problem_id>` and `tokbench ablation show <problem_id> <ablation_id>` (returns `spec`, `variant_notes`, `guidance`, and `readme` in one call) before inventing a new strategy so you skip ideas already falsified on your CPU and see which hardware wall bounded prior attempts.
-- On a different CPU (e.g., Apple M4, AMD Zen 5, Intel Arrow Lake, AWS Graviton4), run `tokbench ablation run <problem_id> <ablation_id>` to see in seconds whether previously rejected paradigms flip and win on your silicon (`--record` updates `spec.json` on full runs and cannot be combined with `--only`).
-- Prototype and contribute new pure-C11 candidates via `tokbench ablation new` + `tokbench ablation verify` + `tokbench ablation run` (all `variants/*.c` follow the V0 pure-C11 + bidirectional guard-page contract and are accepted by `tokbench check-pr` / `pr-verify.yml`). Creating a brand-new ablation directory (`tokbench ablation init <problem> <topic>`) adds `harness.c`/`spec.json` and requires maintainer review.
-- **Important**: Ablations are diagnostic only — full-kernel performance depends on non-linear interactions (register pressure, inlining, and dispatch overhead), so `tokbench race` is always the final ground truth. Keep untrusted PRs limited to `problems/<id>/kernels/{systems,safe}/*.{c,rs}` and/or `problems/<id>/ablations/<topic>/variants/*.c` (do not include `harness.c`, `ablation_common.h`, or `--record` edits to `spec.json` in an untrusted PR).
+- On a different CPU (e.g., Apple M4, AMD Zen 5, Intel Arrow Lake, AWS Graviton4), run `tokbench ablation run <problem_id> <ablation_id>` to see in seconds whether previously rejected paradigms flip and win on your silicon (`--record` updates `spec.json` on full runs, so run it with all variants).
+- Prototype and contribute new pure-C11 candidates via `tokbench ablation new` + `tokbench ablation verify` + `tokbench ablation run` (all `variants/*.c` follow the V0 pure-C11 + bidirectional guard-page contract and are accepted by `tokbench check-pr` / `pr-verify.yml`). Put your measurements for these variants in the PR description.
+- Start a new topic with `tokbench ablation init <problem> <topic>` when the existing ones cover other design axes. Build it in a separate worktree and submit the whole `problems/<id>/ablations/<topic>/` directory, including `harness.c` and the `--record` results in `spec.json`, as a dedicated PR for maintainer review. The `path-guard` check fails on these PRs by design; `AGENT.md` has the full steps.
+- **Important**: Ablations are diagnostic only — full-kernel performance depends on non-linear interactions (register pressure, inlining, and dispatch overhead), so `tokbench race` is always the final ground truth. Keep kernel PRs to `problems/<id>/kernels/{systems,safe}/*.{c,rs}` and/or `problems/<id>/ablations/<topic>/variants/*.c`, and send `harness.c`, `ablation_common.h`, and `spec.json` through a new-topic PR.
 
 ## Reporting back
 
 Share the kernel path, `tokbench verify` status, and `tokbench race` summary (champion vs challenger `p50_ms`, `median_ratio`, and 95% CI), along with 1–2 sentences explaining what your implementation does differently. Report only measured numbers.
 
-Ask the user before opening a pull request to https://github.com/tokbench/kernels. Once confirmed, submit using the standard PR convention (keeping PR changes strictly limited to kernel files created via `tokbench new`):
+Include a table of every variant you tried (what changed, measured ratio vs champion, kept or rejected) and state where each one is recorded. When a new ablation topic is still to be built, give the scratch path of the variant sources and ask the user whether to build it now.
+
+Ask the user before opening a pull request to https://github.com/tokbench/kernels. Once confirmed, submit using the standard PR convention (keeping PR changes to kernel files created via `tokbench new` and variants added to an existing topic via `tokbench ablation new`):
 
 - **Branch:** `git fetch origin main && git checkout -b kernel/<problem_id>/<strategy_slug> origin/main`
-- **Commit:** `git add <kernel_path> && git commit -m "perf(<problem_id>): <strategy_slug> for <sku_id> (<ratio>x)"`
+- **Commit:** `git add <kernel_path> [<variant_paths>] && git commit -m "perf(<problem_id>): <strategy_slug> for <sku_id> (<ratio>x)"`
 - **Push:** push to a fork via `gh repo fork tokbench/kernels --remote=true --remote-name=fork && git push -u fork HEAD` (or `git push -u origin HEAD` if you have direct write access)
 - **PR title:** `perf(<problem_id>): <strategy_slug> on <cpu_model> (<ratio>x vs champion)`
 - **PR body:** follow `.github/pull_request_template.md` (1–2 sentence summary, Champion vs Challenger table, and the exact `<!-- tokbench-result ... -->` block from `tokbench check-pr`) and open via `gh pr create --repo tokbench/kernels --base main --title "..." --body "..."`.
